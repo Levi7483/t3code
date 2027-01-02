@@ -18,7 +18,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
+import { hasNewPermission, isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
 type Facts = Effect.Success<ReturnType<typeof readInterviewFacts>>;
@@ -103,14 +103,16 @@ export const reviewBrief = (
         : "While the user was away, agents decided things for them."
     } The user now goes through the saved decisions and trusts that list, so check that it is complete and right. You are independent: don't take the word of the coordinator or of the workers.`,
     `The goal of the run:\n${run.goal}`,
-    `The pull requests to check, all drafts:\n${pullRequests
-      .filter(isOpen)
-      .map(({ url, headSha }) => `- ${url}${headSha === null ? "" : ` at ${headSha}`}`)
-      .join("\n")}`,
+    `The pull requests to check, all drafts:\n${
+      pullRequests
+        .filter(isOpen)
+        .map(({ url, headSha }) => `- ${url}${headSha === null ? "" : ` at ${headSha}`}`)
+        .join("\n") || "None."
+    }`,
     `The decisions that are saved:\n${listOf(decisions.filter(isAnswerable))}`,
     `The actions that agents prepared and that await the user's permission. All are saved as reversible, and nobody may have done one yet:\n${listOf(decisions.filter(isPermission))}`,
     "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost. Check too that the listed options are real alternatives and that their risks hold.",
-    "The user may skip what is saved as reversible, and can allow several actions at once. So check that each of these can really be undone at little cost, and that each action is one single step. Save a wrong label as a finding of its own, a new item without that one's id: undoable false, and in consequence what can't be undone later. If you can't tell, it can't be undone.",
+    "The user may skip what is saved as reversible, and can allow several actions at once. So check that each of these can really be undone at little cost, and that each action is one single step. Save the wrong label of a decision as a finding of its own, a new item without that one's id: undoable false, and in consequence what can't be undone later. Correct an action itself, so that the user can't allow it along with others: pass its id with kind decision, undoable false, consequence and confidence. If you can't tell, it can't be undone.",
     "Save each finding with initiative_run_record: the decision as a question, its context, what was chosen, your reason, how sure you are and whether it can be undone, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
     ...(run.supervised
       ? ["What the user decided themselves during the run isn't missing from the list."]
@@ -143,7 +145,7 @@ export const makeRunReviewer = Effect.gen(function* () {
         })),
       )
       .pipe(NodeSqliteClient.readOnly);
-    if (!isReviewNeeded(run.state, facts.decisions, facts.pullRequests)) return Infinity;
+    if (!isReviewNeeded(run, facts.decisions, facts.pullRequests)) return Infinity;
     if (isReviewed(run, covers)) return Infinity;
     if (unfinished.some((id) => id !== run.reviewThreadId)) return Infinity;
 
@@ -185,7 +187,7 @@ export const makeRunReviewer = Effect.gen(function* () {
     }, Effect.uninterruptible);
 
     const begin = Effect.fnUntraced(function* (tries: number) {
-      if (!facts.pullRequests.some(isOpen)) {
+      if (!facts.pullRequests.some(isOpen) && !hasNewPermission(facts.decisions, run.round)) {
         yield* save({ reviewState: "skipped", reviewThreadId: null, reviewCovers: covers });
         return Infinity;
       }

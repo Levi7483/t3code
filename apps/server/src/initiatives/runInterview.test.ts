@@ -415,13 +415,15 @@ const held = (
   ...more,
 });
 
-type Answered = Parameters<typeof settleAnswer>[0];
+type Answered = Parameters<typeof settleAnswer>[0] & Parameters<typeof isReviewNeeded>[1][number];
 
 const decided = (more: Partial<Answered> = {}): Answered => ({
   kind: "decision",
   round: 1,
   important: true,
   undoable: true,
+  header: "",
+  choice: null,
   answer: null,
   answerText: null,
   reworkState: null,
@@ -604,11 +606,26 @@ describe("what Finish needs", () => {
 
   it("needs another check after rework or a new pull request, not for one still waiting", () => {
     const reworking = [decided(waiting)];
-    expect(isReviewNeeded("ended", [], [])).toBe(true);
-    expect(isReviewNeeded("rework", reworking, [held(1)])).toBe(false);
-    expect(isReviewNeeded("rework", reworking, [held(1), held(2)])).toBe(true);
-    expect(isReviewNeeded("rework", reworking, [held(2, { seenState: "closed" })])).toBe(false);
-    expect(isReviewNeeded("rework", [decided({ reworkState: "ready" })], [])).toBe(true);
+    const rework = { state: "rework", round: 1 } as const;
+    expect(isReviewNeeded({ ...rework, state: "ended" }, [], [])).toBe(true);
+    expect(isReviewNeeded(rework, reworking, [held(1)])).toBe(false);
+    expect(isReviewNeeded(rework, reworking, [held(1), held(2)])).toBe(true);
+    expect(isReviewNeeded(rework, reworking, [held(2, { seenState: "closed" })])).toBe(false);
+    expect(isReviewNeeded(rework, [decided({ reworkState: "ready" })], [])).toBe(true);
+    const permission = { kind: "left-for-you", header: "Skills", choice: "A patch" } as const;
+    expect(isReviewNeeded(rework, [...reworking, decided(permission)], [held(1)])).toBe(true);
+    // An earlier check looked at it.
+    const earlier = decided({ ...permission, round: 0 });
+    expect(isReviewNeeded(rework, [...reworking, earlier], [held(1)])).toBe(false);
+  });
+
+  it("isn't there for an action from the rework until the check has seen it", () => {
+    const action = { kind: "left-for-you", header: "Skills", choice: "A patch" } as const;
+    const decisions = [waiting, { ...action, answer: "keep" as const }];
+    expect(finish({ state: "rework", decisions, covers: "before" })).toContain(
+      "haven't been checked as they are now",
+    );
+    expect(finish({ state: "rework", decisions })).toBeNull();
   });
 
   it.each<readonly [string, ReadonlyArray<Partial<Answered>>, prs: number[], ready: boolean]>([
@@ -852,9 +869,10 @@ it("is another version once anything changed that the user goes by when they all
     header: "Skills",
     question: "Install the skill",
     options: [{ label: "./fleet link", description: "" }] as ReadonlyArray<InitiativeRunOption>,
-    evidence: null as string | null,
     choice: "./fleet link",
     reason: "It is ready.",
+    evidence: "Tried on a copy." as string | null,
+    confidence: "high" as "high" | "low",
     undoable: true as boolean | null,
     changedTo: null as string | null,
     reworkState: null,
@@ -865,6 +883,8 @@ it("is another version once anything changed that the user goes by when they all
     { question: "Sync the skill" },
     { choice: "./fleet sync" },
     { reason: "Can't be undone later: Others get it.\n\nIt is ready." },
+    { evidence: "Not tried." },
+    { confidence: "low" },
     { undoable: null },
     { changedTo: "Later" },
     { evidence: "Not known or not checked: Who else uses it" },
@@ -874,7 +894,7 @@ it("is another version once anything changed that the user goes by when they all
   const versions = [seen, ...changes.map((change) => ({ ...seen, ...change }))].map(
     decisionVersion,
   );
-  expect(new Set(versions).size).toBe(11);
+  expect(new Set(versions).size).toBe(13);
   expect(decisionVersion({ ...seen })).toBe(versions[0]);
 });
 
@@ -937,6 +957,7 @@ it("shows the independent check what was called reversible, and every permission
   expect(lines("grouped")).toContain('Group: "Skills"');
   expect(lines("grouped")).toContain("Prepared: A patch");
   expect(lines("alone")).not.toContain("Group:");
+  expect(brief).toContain("The pull requests to check, all drafts:\nNone.");
   expect(brief).not.toContain("About password?");
   expect(brief.indexOf("About hard?")).toBeLessThan(brief.indexOf("About grouped?"));
 });

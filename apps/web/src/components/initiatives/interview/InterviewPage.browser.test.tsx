@@ -1902,6 +1902,31 @@ it("allows a whole group at once, except what changed meanwhile", async () => {
   await expect.element(group.getByRole("button", { name: "Allow the other 2" })).toBeVisible();
 });
 
+it("asks for a one-way answer when the agents changed an action before its Allow came back", async () => {
+  const question = "Sync the skill";
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-permission-late", {
+    decisions: [permission(question)],
+    // It was saved, and corrected before this page got the reply.
+    reply: () => Effect.as(Deferred.await(release), { answeredAt: "2026-03-17T20:00:00.000Z" }),
+  });
+  await button(question, "Allow").click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  opened.server.setDecision(question, {
+    kind: "decision",
+    header: "",
+    awaitsPermission: false,
+    undoable: false,
+    reason: "Can't be undone later: Others get it.",
+    version: "2",
+  });
+  await expect.element(card(question).getByText("Others get it.")).toBeVisible();
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(button(question, "Approve")).toBeEnabled();
+  await expect.element(button(question, "Approve")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(finish()).toBeDisabled();
+});
+
 it("finishes with only the one-way answer, and says before which actions stay undone", async () => {
   const actions = ["Edit the rule", "Edit the skill", "Move the notes"];
   await using opened = await openInterview("interview-mixed", {

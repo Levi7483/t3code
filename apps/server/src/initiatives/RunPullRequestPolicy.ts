@@ -95,6 +95,7 @@ export const isUndoLeft = (
 export const mergedProblem = (of: Pick<Row, "host" | "repository" | "number">) => ({
   key: `merged:${nameOf(of)}`,
   question: `Pull request #${of.number} was merged before T3 could hold it`,
+  reason: "It rests on a one-way door, and T3 found it merged when it went to hold it.",
 });
 
 interface PullRequestName {
@@ -279,9 +280,10 @@ const RUN_UNREAD =
 const MORE_COMMITS =
   "Nothing was changed. The pull request got new commits while T3 checked it. Try again.";
 const HALF_DONE =
-  "An earlier step of this, such as a rebase, may have gone through, but the pull request wasn't merged.";
+  "An earlier step of this, such as a rebase, may have gone through, but the pull request wasn't merged. Look at it before you try again.";
 
-const HALF_POSTED = "Part of this may have been posted, but the rest wasn't sent.";
+const HALF_POSTED =
+  "Part of this may have been posted, but the rest wasn't sent. Look at the pull request before you try again.";
 
 /** How often one write is checked in full while what runs hold keeps changing. */
 const LOOKS = 3;
@@ -389,6 +391,8 @@ interface Checked {
 interface Write {
   /** Whether a request was let go, so that the host may have it. */
   isSent: boolean;
+  /** Whether one was let go before the last one that was asked for. */
+  isPartSent: boolean;
   /** Why the last one wasn't: something was saved since the check, or its claim is gone. */
   stopped: "changed" | "declined" | null;
 }
@@ -1285,6 +1289,8 @@ const make = Effect.gen(function* () {
     rows: ReadonlyArray<Row>,
     /** Whether the host took it, or may have. */
     isTaken: boolean,
+    /** Whether an earlier request of it was sent, which may have merged it. */
+    isPartSent: boolean,
   ) {
     const read = access.read.pipe(
       Effect.timeout("30 seconds"),
@@ -1301,7 +1307,7 @@ const make = Effect.gen(function* () {
           source: "t3",
           kind: "problem",
           ...mergedProblem(access),
-          reason: "A one-way door came up while T3 was merging it.",
+          ...(isTaken ? { reason: "A one-way door came up while T3 was merging it." } : {}),
           important: true,
           pullRequestKey: keyOf(row),
         }),
@@ -1310,7 +1316,7 @@ const make = Effect.gen(function* () {
     const isLeft = (undo: Undo, seen: ProviderChangeRequestDetail) =>
       isUndoLeft(undo, seen, access.hasAutoMerge);
     const now = yield* read;
-    if (now?.state === "merged" && lands && isTaken) yield* noteMerged;
+    if (now?.state === "merged" && lands && (isTaken || isPartSent)) yield* noteMerged;
     const undos = [
       ...(lands ? (["disable-auto-merge"] as const) : []),
       ...(effects.includes("ready") ? (["draft"] as const) : []),
@@ -1408,7 +1414,7 @@ const make = Effect.gen(function* () {
           return { ...again, refusal: again.refusal ?? refusal };
         },
       );
-      const write: Write = { isSent: false, stopped: null };
+      const write: Write = { isSent: false, isPartSent: false, stopped: null };
       // Local and quick, as it runs while the host's request waits for nothing else.
       const compare: Effect.Effect<Write["stopped"]> = Effect.gen(function* () {
         if (!(yield* isCurrent)) return "changed";
@@ -1416,6 +1422,7 @@ const make = Effect.gen(function* () {
       });
       const maySend = Effect.gen(function* () {
         if (write.stopped !== null) return false;
+        write.isPartSent = write.isSent;
         write.stopped = yield* claim === undefined
           ? compare
           : sql
@@ -1487,6 +1494,7 @@ const make = Effect.gen(function* () {
                   input.effects,
                   found.rows,
                   Exit.isSuccess(exit) || lostContact(exit.cause),
+                  write.isPartSent,
                 ).pipe(
                   Effect.catchCause((cause) =>
                     Effect.as(Effect.logWarning(cause), "T3 couldn't tell whether it undid this."),
@@ -1496,9 +1504,11 @@ const make = Effect.gen(function* () {
           const halfDone = operation === "runAction" ? HALF_DONE : HALF_POSTED;
           const done = [undone ?? [], isHalfDone ? halfDone : []].flat().join(" ");
           if (found !== null && done !== "") {
-            return yield* refuse(found.refusal.replace(/^Nothing was (?:changed|sent)\./u, done));
+            const unchanged =
+              /^Nothing was (?:changed|sent)\. |, so nothing was changed\. Try again/u;
+            return yield* refuse(`${done} ${found.refusal.replace(unchanged, "")}`);
           }
-          if (isHalfDone) return yield* refuse(`${halfDone} Look at it, then try again.`);
+          if (isHalfDone) return yield* refuse(halfDone);
           return yield* exit;
         }),
       );

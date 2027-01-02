@@ -1129,7 +1129,8 @@ it.effect.each([
             if (undo === "refused") host.onWrite = Effect.sync(() => host.refusing.add(13));
           }).pipe(Effect.orDie),
         );
-        expect(yield* Effect.exit(click)).toMatchObject({ _tag: "Failure" });
+        const { message } = yield* Effect.flip(click);
+        expect(message.includes("nothing was changed")).toBe(at !== "onWrite");
         expect(host.writes).toEqual(writes);
         expect(host.pullRequests.get(13)).toMatchObject({
           state: "open",
@@ -1575,8 +1576,8 @@ it.effect.each([
 /** What T3 writes on #12 goes out by the real GitLab code, as far as starting `glab`. */
 const withGlab = Effect.fn("withGlab")(function* (
   { host }: Pick<HeldKit, "host">,
-  /** Goes on once `glab` runs for a path, until it is done. */
-  onGlab: (path: string) => Effect.Effect<void>,
+  /** Goes on once `glab` runs for a path, until it is done. May give an exit code other than 0. */
+  onGlab: (path: string) => Effect.Effect<number | void>,
 ) {
   const posts: Array<string> = [];
   const queued = Deferred.makeUnsafe<void>();
@@ -1595,7 +1596,7 @@ const withGlab = Effect.fn("withGlab")(function* (
       const { args } = command as unknown as { readonly args: ReadonlyArray<string> };
       const path = args[1]!.split("/").at(-1)!;
       if (args.includes("POST")) posts.push(path);
-      const code = Effect.as(onGlab(path), ChildProcessSpawner.ExitCode(0));
+      const code = Effect.map(onGlab(path), (exit) => ChildProcessSpawner.ExitCode(exit ?? 0));
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: code,
@@ -1671,28 +1672,73 @@ it.effect("a merge command in a comment that waits for its turn isn't sent once 
   ),
 );
 
-it.effect(
-  "a merge command in a review isn't sent after a comment of it during which it is held",
-  () =>
+const PARTLY_POSTED =
+  "Part of this may have been posted, but the rest wasn't sent. Look at the pull request before you try again.";
+const LANDS_12 =
+  "This would also land #12, which belongs to an autonomous run and can't be marked ready or merged until the user has finished its interview.";
+
+// #13 isn't the run's, but has the work of #12.
+it.effect.each([
+  { number: 12, during: "discussions", outcome: "stays open", detail: PARTLY_POSTED },
+  { number: 13, during: "notes", outcome: "stays open", detail: `${PARTLY_POSTED} ${LANDS_12}` },
+  { number: 13, during: "notes", outcome: "is merged", detail: `${PARTLY_POSTED} ${LANDS_12}` },
+  { number: 13, during: "approve", outcome: "is merged", detail: null },
+  {
+    number: 13,
+    during: "discussions",
+    outcome: "can't be read",
+    detail: `${PARTLY_POSTED} T3 couldn't check whether this belongs to an autonomous run.`,
+  },
+] as const)(
+  "a review stops at the post during which #12 is held: $during on #$number, which $outcome",
+  ({ number, during, outcome, detail }) =>
     withLetGo(
       (kit) =>
         Effect.gen(function* () {
-          const { agent, pullRequests, ref } = kit;
+          const { host, runId, agent, pullRequests, ref, repository } = kit;
+          host.set(13, { isDraft: false });
+          const head = yield* repository.headOf("feature-13");
+          yield* repository.inRemote("update-ref", "refs/merge-requests/13/head", head);
           const { posts } = yield* withGlab(kit, (path) =>
-            path === "discussions" ? kit.newDoor() : Effect.void,
+            path !== during
+              ? Effect.void
+              : Effect.gen(function* () {
+                  yield* kit.newDoor();
+                  if (outcome === "is merged") {
+                    yield* repository.merge("main", "feature-13");
+                    host.set(13, { state: "merged" });
+                  }
+                  if (outcome === "can't be read") host.failingReads = 1;
+                  // The host refuses the last one itself.
+                  return during === "approve" ? 1 : 0;
+                }).pipe(Effect.orDie),
           );
           const review = pullRequests.submitReview(
             {
-              ...ref(12),
-              verdict: "comment",
+              ...ref(number),
+              verdict: "approve",
               body: "/merge",
               comments: [{ path: "a.ts", position: { kind: "added", newLine: 1 }, body: "nit" }],
             },
             agent,
           );
-          const exit = yield* Effect.exit(review);
-          expect(posts).toEqual(["discussions"]);
-          expect(String(exit)).toContain("Part of this may have been posted");
+          const error = yield* Effect.flip(review);
+          const all = ["discussions", "notes", "approve"];
+          expect(posts).toEqual(all.slice(0, all.indexOf(during) + 1));
+          expect(yield* kit.problems(runId)).toMatchObject(
+            outcome === "is merged"
+              ? [
+                  {
+                    question: "Pull request #13 was merged before T3 could hold it",
+                    reason:
+                      "It rests on a one-way door, and T3 found it merged when it went to hold it.",
+                    important: true,
+                  },
+                ]
+              : [],
+          );
+          expect(error.message).not.toMatch(/nothing was/iu);
+          if (detail !== null) expect(error.message).toContain(detail);
         }),
       "gitlab",
     ),

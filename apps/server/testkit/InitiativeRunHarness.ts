@@ -129,7 +129,7 @@ const makeRunKit = Effect.fn("makeRunKit")(function* (
     /** The turn an agent needs before its tools may save anything. */
     startTurn: (thread: OrchestrationV2AppThread) => kit.createRun(thread, "running"),
     /** What later milestones will write. */
-    setDecision: (id: string, values: Record<string, string | null>) =>
+    setDecision: (id: string, values: Record<string, string | number | null>) =>
       sql`UPDATE initiative_run_decisions SET ${sql.update(values)} WHERE decision_id = ${id}`,
     revision: (id: InitiativeRunId) =>
       Effect.map(

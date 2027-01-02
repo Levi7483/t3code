@@ -29,7 +29,7 @@ import {
   runId,
   withRuns,
 } from "../../testkit/InitiativeRunHarness.ts";
-import { pullRequestsTouched } from "./runInterview.ts";
+import { pullRequestsTouched, reviewCovers } from "./runInterview.ts";
 
 /** What names a question that T3 caught. */
 const request = {
@@ -1612,6 +1612,168 @@ it.effect("E7: an agent adds to the options of a caught question what it knows o
       expect(saved.options).toEqual([{ ...asked[0], ...details }, asked[1]]);
     }),
   ),
+);
+
+it.effect("the independent check turns a mislabeled permission into a one-way decision", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { lead, single, reviewer, runId: id } = yield* withTeam(kit);
+      const save = (question: string) =>
+        runs.record({
+          ...about,
+          ...step,
+          threadId: single,
+          source: "agent",
+          question,
+          group: "Skills",
+        });
+      const wrong = [
+        (yield* save("Sync the skill?")).decision,
+        (yield* save("Sync the config?")).decision,
+      ];
+      const { decision: fine } = yield* save("Install the skill?");
+      const { decision: told } = yield* save("Install the config?");
+      yield* kit.setDecision(told.decisionId, { answer: "keep", round: 0 });
+      // Allowed before the check was done, and nobody was told yet.
+      yield* kit.setDecision(wrong[1]!.decisionId, { answer: "keep", answered_at: at(1) });
+      const covers = Effect.gen(function* () {
+        return reviewCovers(yield* runs.pullRequests(id), yield* runs.decisions(id));
+      });
+      const saveCovers = (value: string) =>
+        runs.move({ runId: id, from: ["running"], to: "running", values: { reviewCovers: value } });
+      const savedCovers = Effect.map(runs.current(lead), (run) => run?.reviewCovers);
+
+      const correct = (threadId: ThreadId, decisionId: InitiativeRunDecisionId) =>
+        runs.record({
+          threadId,
+          source: "agent",
+          id: decisionId,
+          kind: "decision",
+          undoable: false,
+          consequence: CONSEQUENCE,
+          confidence: "high",
+        });
+      expect((yield* refusal(correct(lead, wrong[0]!.decisionId))).reason).toBe("invalid");
+      expect((yield* correct(reviewer, told.decisionId)).outcome).toBe("answered");
+      // Without the id it would become another item, and the user could still allow this one.
+      const repeated = { ...complete, question: "Sync the skill?", undoable: false } as const;
+      const missed = yield* refusal(
+        runs.record({
+          ...repeated,
+          threadId: reviewer,
+          source: "agent",
+          consequence: CONSEQUENCE,
+        }),
+      );
+      expect(missed.message).toContain(wrong[0]!.decisionId);
+      for (const [index, { decisionId, question }] of wrong.entries()) {
+        // The first time, something else changed that the check hasn't seen.
+        const isSeen = index > 0;
+        yield* saveCovers(isSeen ? yield* covers : "older");
+        const { decision } = yield* correct(reviewer, decisionId);
+        // Its own correction is nothing new to check.
+        expect(yield* savedCovers).toBe(isSeen ? yield* covers : "older");
+        expect(decision).toMatchObject({
+          question,
+          kind: "decision",
+          source: "reviewer",
+          header: "",
+          undoable: false,
+          answer: null,
+          answeredAt: null,
+        });
+        expect(isPermission(decision)).toBe(false);
+        expect(isAnswerRequired(decision)).toBe(true);
+        const weaken = {
+          threadId: single,
+          source: "agent",
+          id: decisionId,
+          undoable: true,
+        } as const;
+        expect((yield* refusal(runs.record(weaken))).reason).toBe("invalid");
+      }
+      expect((yield* runs.decisions(id)).filter(isPermission)).toEqual([
+        fine,
+        expect.objectContaining({ decisionId: told.decisionId, answer: "keep" }),
+      ]);
+    }),
+  ),
+);
+
+it.effect("a corrected action needs context, and what was saved with the permission counts", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { single, reviewer } = yield* withTeam(kit);
+      const save = (question: string) =>
+        runs.record({ ...step, ...about, threadId: single, source: "agent", question });
+      const correct = (id: InitiativeRunDecisionId, more = {}) =>
+        runs.record({
+          threadId: reviewer,
+          source: "agent",
+          id,
+          kind: "decision",
+          undoable: false,
+          consequence: CONSEQUENCE,
+          confidence: "high",
+          ...more,
+        });
+      const { decision } = yield* save("Sync the skill?");
+      expect((yield* correct(decision.decisionId)).decision).toMatchObject({
+        kind: "decision",
+        undoable: false,
+        evidence: ABOUT_IN_EVIDENCE,
+      });
+
+      // An older build saved this one without.
+      const { decision: older } = yield* save("Sync the config?");
+      yield* kit.setDecision(older.decisionId, { evidence: null });
+      const { message } = yield* refusal(correct(older.decisionId));
+      expect(message).toBe("Missing: context.");
+      expect((yield* correct(older.decisionId, about)).decision).toMatchObject({
+        kind: "decision",
+        undoable: false,
+        evidence: ABOUT_IN_EVIDENCE,
+      });
+    }),
+  ),
+);
+
+it.effect(
+  "the independent check can't make a one-way door of a decision that others can undo",
+  () =>
+    withRuns((kit) =>
+      Effect.gen(function* () {
+        const { runs } = kit;
+        const { single, reviewer, runId: id } = yield* withTeam(kit);
+        const { decision } = yield* runs.record({
+          ...complete,
+          ...about,
+          threadId: single,
+          source: "agent",
+        });
+        const label = { source: "agent", threadId: reviewer, undoable: false } as const;
+        const said = { consequence: CONSEQUENCE, confidence: "high" } as const;
+        const refused = yield* refusal(runs.record({ ...label, ...said, id: decision.decisionId }));
+        expect(refused).toMatchObject({ reason: "invalid" });
+        expect(refused.message).toContain("finding of its own");
+        expect(yield* runs.decisions(id)).toEqual([decision]);
+
+        // Another agent can't touch a finding of its own.
+        const { decision: found } = yield* runs.record({
+          ...complete,
+          ...about,
+          ...label,
+          ...said,
+          question: "Can the date library be replaced later?",
+        });
+        const weaken = { threadId: single, source: "agent", undoable: true } as const;
+        const weakened = yield* refusal(runs.record({ ...weaken, id: found.decisionId }));
+        expect(weakened.reason).toBe("invalid");
+        expect((yield* runs.decisions(id)).filter(isAnswerRequired)).toEqual([found]);
+      }),
+    ),
 );
 
 it.effect("a permission that the user allowed stays as they saw it", () =>

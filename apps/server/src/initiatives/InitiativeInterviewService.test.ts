@@ -1584,6 +1584,35 @@ it.effect("Keep after all doesn't release half-done rework", () =>
   ),
 );
 
+it.effect("Keep after all doesn't end a run with an allowed action that nobody was told of", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { service, coordinator } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      const changed = yield* run.decide("a", "Color?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Blue" });
+      yield* run.finish;
+      const prepared = permission("Skill", "link.sh");
+      const decisionId = yield* run.decide("a", "Install the skill here", prepared);
+      yield* run.review;
+      yield* service.answer({ ...run.ref, decisionId, ...allow });
+      yield* service.keepAfterAll({ ...run.ref, decisionId: changed, round: 1 });
+      yield* run.settle;
+      expect(yield* run.state).toBe("rework");
+      expect((yield* run.interview).finishBlocker).toBeNull();
+      yield* run.finish;
+      expect(yield* run.state).toBe("finished");
+      expect(coordinator.told.map(({ key }) => key)).toEqual([
+        "answers:1",
+        `kept:1:${changed}`,
+        "answers:2",
+      ]);
+      expect(coordinator.told[2]!.text).toContain("Prepared: link.sh");
+    }),
+  ),
+);
+
 it.effect("no interview is finished while a worker or its helper isn't done", () =>
   withInterview((kit) =>
     Effect.gen(function* () {

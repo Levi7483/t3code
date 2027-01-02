@@ -64,6 +64,7 @@ import {
   detailProblems,
   missingFields,
   optionProblems,
+  reviewCovers,
   sameTasks,
 } from "./runInterview.ts";
 
@@ -1073,12 +1074,48 @@ const make = Effect.gen(function* () {
           if (existing === undefined && input.id !== undefined) {
             return yield* refuse("not-found", "There is no decision with this id in this run.");
           }
-          if (existing !== undefined && existing.answer !== null) {
+          const wasPermission = existing !== undefined && isPermission(existing);
+          // The user may have allowed it before the check was done. Only finishing tells anyone.
+          const corrects =
+            isReviewer &&
+            byAgent &&
+            wasPermission &&
+            (input.kind ?? "decision") === "decision" &&
+            input.undoable === false &&
+            (existing.answer === null || existing.round === run.round);
+          if (existing !== undefined && existing.answer !== null && !corrects) {
             return {
               outcome: "answered" as const,
               decision: withWorkersTasks(existing, tasks),
               replaced: null,
             };
+          }
+          if (
+            isReviewer &&
+            byAgent &&
+            existing !== undefined &&
+            !wasPermission &&
+            existing.source !== "reviewer" &&
+            input.undoable === false &&
+            existing.undoable !== false
+          ) {
+            return yield* refuse(
+              "invalid",
+              "Whoever saved this could make it reversible again. Save that it can't be undone as a finding of its own: a new item without this id, with a differently worded question.",
+            );
+          }
+          if (isReviewer && byAgent && existing === undefined && input.question !== undefined) {
+            const mislabeled = decisionsMeant(
+              (yield* readDecisions(runId)).filter(isPermission),
+              input.question,
+              undefined,
+            ).find(({ answer, round }) => answer === null || round === run.round);
+            if (mislabeled !== undefined) {
+              return yield* refuse(
+                "invalid",
+                `This would leave the prepared action as it is, and the user could still allow it. Pass its id: ${mislabeled.decisionId}.`,
+              );
+            }
           }
           const answersCaught = byAgent && existing?.source === "question";
           // T3 Code tells the agent to do this when the question needs the user after all.
@@ -1121,12 +1158,11 @@ const make = Effect.gen(function* () {
             );
           }
           const asksPermission = byAgent && input.kind === "permission";
-          const wasPermission = existing !== undefined && isPermission(existing);
           if (
             byAgent &&
             ((asksPermission &&
               (existing?.kind === "decision" || existing?.source === "question")) ||
-              (wasPermission && saying.kind === "decision"))
+              (wasPermission && saying.kind === "decision" && !corrects))
           ) {
             return yield* refuse(
               "invalid",
@@ -1150,7 +1186,8 @@ const make = Effect.gen(function* () {
             options: passedOptions,
             ...texts
           } = yield* checkTexts(saying);
-          const isPermitted = asksPermission || (wasPermission && saying.kind === undefined);
+          const isPermitted =
+            asksPermission || (wasPermission && saying.kind === undefined && !corrects);
           const decides =
             byAgent &&
             existing?.kind === "left-for-you" &&
@@ -1159,7 +1196,9 @@ const make = Effect.gen(function* () {
           const kind =
             isPermitted || saying.kind === "permission"
               ? "left-for-you"
-              : (saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision")));
+              : corrects
+                ? "decision"
+                : (saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision")));
           const undoable = input.undoable ?? existing?.undoable ?? null;
           const saidNow = consequence ?? splitConsequence(texts.reason ?? null).consequence;
           const saidConsequence =
@@ -1294,6 +1333,13 @@ const make = Effect.gen(function* () {
           }
 
           if (existing !== undefined) {
+            const readCovers = Effect.gen(function* () {
+              return reviewCovers(
+                yield* readPullRequests(sql`run_id = ${runId}`),
+                yield* readDecisions(runId),
+              );
+            });
+            const isCovered = corrects && run.reviewCovers === (yield* readCovers);
             yield* noteChange(
               runId,
               yield* saveRow(
@@ -1303,9 +1349,28 @@ const make = Effect.gen(function* () {
                   WHERE run_id = ${runId} AND decision_id = ${existing.decisionId}
                 `,
                 yield* encodeDecision(existing),
-                yield* encodeDecision({ ...existing, ...passed, kind }),
+                yield* encodeDecision({
+                  ...existing,
+                  ...passed,
+                  kind,
+                  ...(corrects
+                    ? {
+                        source: "reviewer" as const,
+                        answer: null,
+                        answerText: null,
+                        answeredAt: null,
+                      }
+                    : {}),
+                }),
               ),
             );
+            // What the check corrected itself needs no second check.
+            if (isCovered) {
+              yield* sql`
+                UPDATE initiative_runs SET review_covers = ${yield* readCovers}
+                WHERE run_id = ${runId}
+              `;
+            }
             const updated = yield* readDecision(runId, existing.decisionId);
             return {
               outcome: "updated" as const,
