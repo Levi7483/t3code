@@ -13608,6 +13608,7 @@
   "7a94fc410f082ee3": "Uma alteração anterior falhou, então esta não foi enviada. Nada foi aprovado. Tente novamente.",
   "ab33483352a6e238": "Ela foi aprovada em outro lugar nesse meio-tempo, então nada foi enviado.",
   "32537e7e1f50c7bf": "Já aprovada",
+  "0ba1650d989b2286": ["Nada foi colocado em espera. Não aguarda mais sua aprovação: ", ["titles"], ". Agora você pode colocar o restante em espera."],
   "5d524958645837b3": "Ocorreu um problema no modo autônomo",
   "b63ecd9a19cba8ad": "A conta do Linear usada neste vínculo não está mais salva. Selecione \"Atualizar\" e depois escolha outra conta.",
   "d61d30edd74c071a": "Esta chave do Linear não tem permissão para publicar aqui. Peça acesso ou use outra chave.",

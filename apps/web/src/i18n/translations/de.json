@@ -13896,6 +13896,7 @@
   "7a94fc410f082ee3": "Eine frühere Änderung ist fehlgeschlagen, daher wurde diese nicht gesendet. Nichts wurde genehmigt. Versuche es noch einmal.",
   "ab33483352a6e238": "Die Aufgabe wurde inzwischen an anderer Stelle genehmigt, daher wurde nichts gesendet.",
   "32537e7e1f50c7bf": "Bereits genehmigt",
+  "0ba1650d989b2286": ["Es wurde nichts zurückgestellt. Wartet nicht mehr auf deine Genehmigung: ", ["titles"], ". Du kannst die übrigen jetzt zurückstellen."],
   "5d524958645837b3": "Im autonomen Modus ist ein Problem aufgetreten",
   "b63ecd9a19cba8ad": "Das für diese Verknüpfung verwendete Linear-Konto ist nicht mehr gespeichert. Wähle „Aktualisieren“ und dann ein anderes Konto.",
   "d61d30edd74c071a": "Dieser Linear-Schlüssel darf hier nichts veröffentlichen. Bitte um Zugriff oder verwende einen anderen Schlüssel.",

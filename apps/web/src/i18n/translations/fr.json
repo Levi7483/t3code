@@ -13709,6 +13709,7 @@
   "7a94fc410f082ee3": "Une modification précédente a échoué, donc celle-ci n’a pas été envoyée. Rien n’a été approuvé. Réessayez.",
   "ab33483352a6e238": "Elle a été approuvée ailleurs entre-temps, donc rien n’a été envoyé.",
   "32537e7e1f50c7bf": "Déjà approuvée",
+  "0ba1650d989b2286": ["Rien n'a été mis en attente. N'attend plus votre approbation : ", ["titles"], ". Vous pouvez maintenant mettre le reste en attente."],
   "5d524958645837b3": "Le mode autonome a rencontré un problème",
   "b63ecd9a19cba8ad": "Le compte Linear utilisé pour cette association n’est plus enregistré. Sélectionnez « Actualiser », puis choisissez un autre compte.",
   "d61d30edd74c071a": "Cette clé Linear n’est pas autorisée à publier ici. Demandez l’accès ou utilisez une autre clé.",

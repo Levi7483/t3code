@@ -14607,6 +14607,7 @@
   "7a94fc410f082ee3": "Wcześniejsza zmiana się nie powiodła, więc ta nie została wysłana. Nic nie zostało zatwierdzone. Spróbuj ponownie.",
   "ab33483352a6e238": "W międzyczasie zatwierdzono je gdzie indziej, więc nic nie wysłano.",
   "32537e7e1f50c7bf": "Już zatwierdzone",
+  "0ba1650d989b2286": ["Nic nie wstrzymano. Nie czeka już na twoje zatwierdzenie: ", ["titles"], ". Możesz teraz wstrzymać pozostałe."],
   "5d524958645837b3": "W trybie autonomicznym wystąpił problem",
   "b63ecd9a19cba8ad": "Konto Linear użyte do tego powiązania nie jest już zapisane. Wybierz „Odśwież”, a potem inne konto.",
   "d61d30edd74c071a": "Ten klucz Linear nie ma uprawnień do publikowania tutaj. Poproś o dostęp lub użyj innego klucza.",

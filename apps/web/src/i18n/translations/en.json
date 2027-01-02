@@ -13110,6 +13110,7 @@
   "7a94fc410f082ee3": "An earlier change failed, so this one wasn't sent. Nothing was approved. Try again.",
   "ab33483352a6e238": "It was approved somewhere else in the meantime, so nothing was sent.",
   "32537e7e1f50c7bf": "Already approved",
+  "0ba1650d989b2286": ["Nothing was put on hold. No longer waiting for your approval: ", ["titles"], ". You can now put the rest on hold."],
   "5d524958645837b3": "Autonomous mode ran into a problem",
   "b63ecd9a19cba8ad": "The Linear account used for this link is no longer saved. Select Refresh, then choose another account.",
   "d61d30edd74c071a": "This Linear key isn't allowed to post here. Ask for access, or use another key.",

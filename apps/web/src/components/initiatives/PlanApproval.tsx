@@ -177,10 +177,7 @@ export function PlanApproval({
             onSend={(hold) => {
               focusHeading();
               setStartedChoosing(false);
-              // Chosen in this view, but decided elsewhere since. A hold takes all or nothing.
-              const gone = tasks
-                .map(({ id }) => id)
-                .filter((id) => form.ids.includes(id) && !ids.includes(id));
+              const gone = tasks.filter(({ id }) => form.ids.includes(id) && !ids.includes(id));
               void plan.sendBack(chosenIds, form.note, hold, gone);
             }}
           />

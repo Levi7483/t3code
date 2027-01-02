@@ -654,6 +654,26 @@ it.effect("the user puts proposals on hold together or not at all, and takes eac
   ),
 );
 
+it.effect("nothing is put on hold together with a task that was finished in Linear", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      kit.linear.issue(1, { title: "From Linear", state: started });
+      yield* website.link(WEBSITE);
+      const { id } = (yield* website.planned).tasks[0]!;
+      yield* website.propose([proposal("Open"), proposal(id, { title: "From Linear" })]);
+      kit.linear.issue(1, { title: "From Linear", state: done });
+      yield* website.refresh("button");
+      const before = yield* kit.saved;
+      expect(yield* refusal(website.putOnHold(["Open", id], "Not yet"))).toEqual({
+        reason: "wrong-status",
+        message: `"From Linear" isn't waiting for your approval.`,
+      });
+      expect(yield* kit.saved).toEqual(before);
+    }),
+  ),
+);
+
 it.effect("a task on hold is proposed again only once the user has brought it up", () =>
   withServer((kit) =>
     Effect.gen(function* () {

@@ -426,26 +426,32 @@ const make = Effect.gen(function* () {
     // messages that count as the user's. One that a turn ended without reading is saved again with
     // a newer time, so the time it was first saved with counts, for as long as that is kept.
     const [last] = yield* sql<{ readonly at: string | null }>`
-      SELECT MAX(COALESCE((
-        SELECT event.payload_json ->> '$.createdAt' FROM orchestration_events AS event
-        WHERE event.aggregate_kind = 'thread' AND event.stream_id = message.thread_id
-          AND event.application_event_version = 2 AND event.event_type = 'message.updated'
-          AND event.payload_json ->> '$.id' = message.message_id
-        ORDER BY event.sequence LIMIT 1
-      ), created_at)) AS "at"
-      FROM orchestration_v2_projection_messages AS message
-      WHERE thread_id = ${initiativeId} AND role = 'user'
-        AND created_at > ${held.map(({ since }) => since).toSorted()[0]!}
-        AND payload_json ->> '$.createdBy' = 'user'
-        AND payload_json ->> '$.creationSource' IN ('web', 'mobile')
-        AND payload_json ->> '$.context.guest' IS NULL
-        AND payload_json ->> '$.scheduledTaskId' IS NULL
-        AND payload_json ->> '$.senderThreadId' IS NULL
-        AND payload_json ->> '$.linkedSender' IS NULL
-        AND payload_json ->> '$.notification' IS NULL
-        AND payload_json ->> '$.delegatedCompletion' IS NULL
-        AND payload_json ->> '$.workflowScript' IS NULL
-        AND payload_json ->> '$.idleCompaction' IS NULL
+      WITH written AS MATERIALIZED (
+        SELECT message_id, created_at FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${initiativeId} AND role = 'user'
+          AND created_at > ${held.map(({ since }) => since).toSorted()[0]!}
+          AND payload_json ->> '$.createdBy' = 'user'
+          AND payload_json ->> '$.creationSource' IN ('web', 'mobile')
+          AND payload_json ->> '$.context.guest' IS NULL
+          AND payload_json ->> '$.scheduledTaskId' IS NULL
+          AND payload_json ->> '$.senderThreadId' IS NULL
+          AND payload_json ->> '$.linkedSender' IS NULL
+          AND payload_json ->> '$.notification' IS NULL
+          AND payload_json ->> '$.delegatedCompletion' IS NULL
+          AND payload_json ->> '$.workflowScript' IS NULL
+          AND payload_json ->> '$.idleCompaction' IS NULL
+      ), first_saved AS MATERIALIZED (
+        -- SQLite takes the other columns from the row with the MIN.
+        SELECT payload_json ->> '$.id' AS message_id, payload_json ->> '$.createdAt' AS created_at,
+          MIN(sequence)
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread' AND stream_id = ${initiativeId}
+          AND application_event_version = 2 AND event_type = 'message.updated'
+          AND payload_json ->> '$.id' IN (SELECT message_id FROM written)
+        GROUP BY 1
+      )
+      SELECT MAX(COALESCE(first_saved.created_at, written.created_at)) AS "at"
+      FROM written LEFT JOIN first_saved USING (message_id)
     `;
     const writtenAt = last?.at ?? "";
     const refused = held.filter(({ since, userRaised }) => !userRaised || writtenAt <= since);
@@ -737,8 +743,9 @@ const make = Effect.gen(function* () {
         for (const id of ids) {
           const task = saved.get(id);
           if (task === undefined) return yield* refuse("not-found", "Task not found.");
-          const { approval, starting } = task.plan;
-          if (starting || (approval !== "proposed" && approval !== "changed")) {
+          const { approval, starting, fingerprint } = task.plan;
+          const isFinished = hold && fingerprint === null;
+          if (starting || isFinished || (approval !== "proposed" && approval !== "changed")) {
             return yield* refuse(
               "wrong-status",
               `"${task.title}" isn't waiting for your approval.`,

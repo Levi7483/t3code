@@ -13656,6 +13656,7 @@
   "7a94fc410f082ee3": "Un cambio anterior falló, así que este no se envió. No se aprobó nada. Inténtalo de nuevo.",
   "ab33483352a6e238": "Mientras tanto se aprobó en otro lugar, así que no se envió nada.",
   "32537e7e1f50c7bf": "Ya está aprobada",
+  "0ba1650d989b2286": ["No se puso nada en espera. Ya no espera tu aprobación: ", ["titles"], ". Ahora puedes poner el resto en espera."],
   "5d524958645837b3": "Hubo un problema con el modo autónomo",
   "b63ecd9a19cba8ad": "La cuenta de Linear usada para este vínculo ya no está guardada. Selecciona «Actualizar» y luego elige otra cuenta.",
   "d61d30edd74c071a": "Esta clave de Linear no tiene permiso para publicar aquí. Pide acceso o usa otra clave.",

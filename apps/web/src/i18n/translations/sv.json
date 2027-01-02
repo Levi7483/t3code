@@ -13381,6 +13381,7 @@
   "7a94fc410f082ee3": "En tidigare ändring misslyckades, så den här skickades inte. Inget har godkänts. Försök igen.",
   "ab33483352a6e238": "Den godkändes någon annanstans under tiden, så inget skickades.",
   "32537e7e1f50c7bf": "Redan godkänd",
+  "0ba1650d989b2286": ["Inget lades i vänteläge. Väntar inte längre på ditt godkännande: ", ["titles"], ". Du kan nu lägga resten i vänteläge."],
   "5d524958645837b3": "Ett problem uppstod i autonomt läge",
   "b63ecd9a19cba8ad": "Linear-kontot som användes för länken är inte längre sparat. Välj ”Uppdatera” och sedan ett annat konto.",
   "d61d30edd74c071a": "Den här Linear-nyckeln får inte publicera här. Be om åtkomst eller använd en annan nyckel.",

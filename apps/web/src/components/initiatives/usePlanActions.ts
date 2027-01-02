@@ -19,13 +19,7 @@ import type {
   InitiativePlanApproveResult,
   InitiativePlanSendBackInput,
 } from "@t3tools/contracts/initiativePlan";
-import {
-  type InitiativeTask,
-  InitiativeTaskError,
-  type InitiativeTaskId,
-} from "@t3tools/contracts/initiativeTask";
-import * as Cause from "effect/Cause";
-import * as Schema from "effect/Schema";
+import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -48,8 +42,6 @@ import {
   showInitiativeTaskFailure,
   useDecidedTasks,
 } from "./useInitiativeTaskChanges";
-
-const isInitiativeTaskError = Schema.is(InitiativeTaskError);
 
 interface SendBackForm {
   readonly ids: ReadonlyArray<InitiativeTaskId>;
@@ -300,34 +292,35 @@ function approvalNow(
 }
 
 /**
- * Closes the form once all are sent back or on hold, and otherwise leaves it as the user had it, but
- * without `gone` once the server has refused them. Outside the hook, as React Compiler skips one
- * with `try`/`finally`.
+ * Closes the form once all are sent back or on hold, and otherwise leaves it as the user had it.
+ * Outside the hook, as React Compiler skips one with `try`/`finally`.
  */
 async function sendFormBack(
   key: string,
   { initiativeId, ids, hold }: InitiativePlanSendBackInput,
   form: Pick<SendBackForm, "ids" | "note">,
-  gone: ReadonlyArray<InitiativeTaskId>,
   request: () => Promise<AtomCommandResult<unknown, unknown>>,
 ) {
   setPlanState(key, { form: { ids, note: form.note, sending: true } });
-  const asked = ids.filter((id) => !gone.includes(id));
   let isSent = false;
-  let isRefused = false;
   try {
-    isSent = await decide(key, initiativeId, hold ? "hold" : "sendBack", asked, async () => {
-      const reply = await request();
-      const error = reply._tag === "Failure" ? Cause.squash(reply.cause) : null;
-      isRefused =
-        isInitiativeTaskError(error) &&
-        (error.reason === "wrong-status" || error.reason === "not-found");
-      return reply;
-    });
+    isSent = await decide(key, initiativeId, hold ? "hold" : "sendBack", ids, request);
   } finally {
-    const left = isRefused ? form.ids.filter((id) => !gone.includes(id)) : form.ids;
-    setPlanState(key, { form: isSent ? null : { ids: left, note: form.note, sending: false } });
+    setPlanState(key, { form: isSent ? null : { ...form, sending: false } });
   }
+}
+
+async function showNotHeld(gone: ReadonlyArray<InitiativeTask>) {
+  const messages = await getMessages();
+  const titles = gone.map(({ title }) => title).join(", ");
+  showInitiativeFailure(messages(INITIATIVE_TASK_FAILURE_TITLES.hold), {
+    kind: "known",
+    message: messages(
+      msg`Nothing was put on hold. No longer waiting for your approval: ${{ titles }}. You can now put the rest on hold.`,
+    ),
+    workers: [],
+    report: null,
+  });
 }
 
 /** Saves the limit wanted last, one request at a time. What came of an earlier one is not shown. */
@@ -452,30 +445,35 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       );
     },
     /**
-     * With `hold`, the coordinator isn't told, and the server takes all of `chosen` and `gone` or
-     * refuses. `gone` were chosen too, but can't be sent back any more. Only for
-     * `useInitiativeHoldsSupported`.
+     * With `hold`, the coordinator isn't told, and it takes all or nothing: it stops once for `gone`,
+     * which were chosen too but left the list. Only for `useInitiativeHoldsSupported`.
      */
     sendBack: async (
       chosen: ReadonlyArray<InitiativeTaskId>,
       text: string,
       hold: boolean,
-      gone: ReadonlyArray<InitiativeTaskId>,
+      gone: ReadonlyArray<InitiativeTask>,
     ) => {
       const { form } = planState(key);
       const ids = free(chosen);
       if (form === null || form.sending || ids.length === 0) return;
       if (hold && ids.length < chosen.length) return;
-      // Not one that the user is deciding about in another place of the app.
-      const left = hold ? free(gone) : [];
+      // What the user decided about in another place of the app is no news to them.
+      const left = hold ? gone.filter(({ id }) => free([id]).length > 0) : [];
+      if (left.length > 0) {
+        const others = form.ids.filter((id) => !left.some((task) => task.id === id));
+        setPlanState(key, { form: { ids: others, note: text, sending: false } });
+        void showNotHeld(left);
+        return;
+      }
       const note = text.trim();
       const input = {
         initiativeId,
-        ids: [...ids, ...left],
+        ids,
         ...(note === "" ? {} : { note }),
         ...(hold ? { hold } : {}),
       };
-      await sendFormBack(key, input, { ids: form.ids, note: text }, left, () =>
+      await sendFormBack(key, input, { ids: form.ids, note: text }, () =>
         sendTasksBack({ environmentId, input }),
       );
     },

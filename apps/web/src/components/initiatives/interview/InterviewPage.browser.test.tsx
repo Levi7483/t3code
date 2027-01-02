@@ -1460,13 +1460,12 @@ it("puts only its own rework on hold, and goes on once one was decided elsewhere
   await expect.element(hold(2)).toBeVisible();
   server.changeTask("rework-1", queued);
   await hold(1).click();
-  await vi.waitFor(() => expect(server.planCalls).toHaveLength(1));
+  await expect
+    .element(page.getByText(/No longer waiting for your approval: Rebuild it with Astro\./))
+    .toBeVisible();
   await hold(1).click();
-  await vi.waitFor(() => expect(server.planCalls).toHaveLength(2));
-  expect(server.planCalls.map(({ input }) => input)).toEqual([
-    { ids: ["rework-2", "rework-1"], hold: true },
-    { ids: ["rework-2"], hold: true },
-  ]);
+  await vi.waitFor(() => expect(server.planCalls).toHaveLength(1));
+  expect(server.planCalls.map(({ input }) => input)).toEqual([{ ids: ["rework-2"], hold: true }]);
 });
 
 it("offers to try a pull request again that couldn't be marked ready", async () => {
