@@ -4167,6 +4167,102 @@ describe("storage cleanup reports and local file policies", () => {
   );
 });
 
+describe("initiative disk cleanup", () => {
+  const worker = (worktreePath: string) =>
+    shell({
+      branch: "feature",
+      worktreePath,
+      settledAt: at(-10 * DAY_MS),
+      lineage: {
+        rootThreadId: ThreadId.make("coordinator"),
+        parentThreadId: ThreadId.make("coordinator"),
+        relationshipToParent: "subagent",
+      },
+    });
+  it.live(
+    "rechecks the worker and Git, removes one approved checkout and leaves its branch on retry",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree, repo, setThreads, command } = yield* cleanupFixture();
+          const thread = worker(worktree);
+          setThreads([thread]);
+          const inspect = (approved?: string) =>
+            service.workerStorage(
+              thread.id,
+              ThreadId.make("coordinator"),
+              approved ? { preview: approved, recheck: Effect.succeed(true) } : undefined,
+            );
+          const preview = yield* inspect();
+          expect(preview.action).toBe("worktree");
+          expect(preview.bytes).toBeGreaterThan(0);
+          expect(
+            (yield* service.workerStorage(thread.id, ThreadId.make("coordinator"), {
+              preview: preview.preview!,
+              recheck: Effect.succeed(false),
+            })).status,
+          ).toBe("kept");
+          setThreads([thread, shell({ id: ThreadId.make("other"), worktreePath: worktree })]);
+          expect((yield* inspect(preview.preview)).reason).toContain("shares");
+          setThreads([thread]);
+          expect(yield* fs.exists(worktree)).toBe(true);
+          setThreads([{ ...thread, status: "running" }]);
+          expect((yield* inspect(preview.preview)).status).toBe("kept");
+          setThreads([thread]);
+          yield* fs.writeFileString(worktree + "/notes", "untracked");
+          expect((yield* inspect(preview.preview)).reason).toContain("uncommitted");
+          yield* fs.remove(worktree + "/notes");
+          const fresh = yield* inspect();
+          expect((yield* inspect(fresh.preview)).status).toBe("removed");
+          expect((yield* inspect(preview.preview)).status).toBe("kept");
+          expect(yield* fs.exists(worktree)).toBe(false);
+          yield* command(repo, ["rev-parse", "--verify", "refs/heads/feature"]);
+        }),
+      ),
+  );
+  it.live("keeps evidence inside an install and refuses stale grants and unique commits", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads, command } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const inspect = (approved?: string) =>
+          service.workerStorage(
+            thread.id,
+            ThreadId.make("coordinator"),
+            approved ? { preview: approved, recheck: Effect.succeed(true) } : undefined,
+          );
+        const install = worktree + "/node_modules";
+        yield* fs.makeDirectory(worktree + "/dist");
+        yield* fs.writeFileString(
+          worktree + "/dist/CACHEDIR.TAG",
+          "Signature: 8a477f597d28d172789f06886806bc55\n",
+        );
+        yield* fs.makeDirectory(install);
+        yield* fs.writeFileString(install + "/file.js", "generated");
+        const preview = yield* inspect();
+        expect(preview.action).toBe("generated");
+        expect(preview.folders).toEqual(["dist", "node_modules"]);
+        yield* fs.writeFileString(install + "/recording.webm", "keep");
+        yield* fs.writeFileString(install + "/transcript.jsonl", "keep");
+        expect((yield* inspect(preview.preview)).reason).toContain("evidence");
+        for (const name of ["recording.webm", "transcript.jsonl"]) {
+          expect(yield* fs.readFileString(install + "/" + name)).toBe("keep");
+          yield* fs.remove(install + "/" + name);
+        }
+        yield* fs.writeFileString(install + "/file.js", "new");
+        expect((yield* inspect(preview.preview)).status).toBe("kept");
+        const updated = yield* inspect();
+        expect((yield* inspect(updated.preview)).status).toBe("removed");
+        expect(yield* fs.exists(install)).toBe(false);
+        expect(yield* fs.exists(worktree)).toBe(true);
+        yield* command(worktree, ["commit", "--allow-empty", "-m", "unique"]);
+        expect((yield* inspect()).reason).toContain("commit");
+      }),
+    ),
+  );
+});
+
 describe("worktrees kept for local changes", () => {
   const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n";
   /** A due worktree with local edits, an install in two folders and a tagged build folder. */

@@ -1,8 +1,14 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as WorkerSetupRetry from "../../../initiatives/WorkerSetupRetry.ts";
+import * as StorageCleanup from "../../../storageCleanup.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
+import * as McpClientInput from "../../McpClientInput.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { callingInitiative, toFailure } from "../initiative/handlers.ts";
 import { InitiativeWorkerToolkit } from "./tools.ts";
@@ -25,6 +31,17 @@ const failureOf = (error: WorkerSetupRetry.WorkerSetupRetryError) =>
     Effect.fail(toFailure(error)),
   );
 
+const storageOwner = Effect.fn("mcp.storageOwner")(function* (worker: ThreadId) {
+  const { store, id, role } = yield* callingInitiative;
+  const membership = yield* store.membershipOf(worker).pipe(Effect.mapError(toFailure));
+  if (role !== "coordinator" || membership?.role !== "worker" || membership.initiativeId !== id)
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only the coordinator can inspect its own workers.",
+    });
+  return { store, id };
+});
+
 export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
   initiative_worker_retry_setup: McpToolAccess.writesThreads(
     ({ worker }) => [worker],
@@ -39,6 +56,73 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
       const retries = yield* WorkerSetupRetry.WorkerSetupRetry;
       const coordinatorThreadId = yield* callingCoordinator;
       yield* retries.checkWorker({ coordinatorThreadId, worker }).pipe(Effect.catch(failureOf));
+    }),
+  ),
+  initiative_worker_storage: McpToolAccess.writes(
+    ({ worker }) =>
+      Effect.gen(function* () {
+        const { id } = yield* storageOwner(worker);
+        const cleanup = yield* StorageCleanup.StorageCleanup;
+        return { worker, ...(yield* cleanup.workerStorage(worker, id)) };
+      }),
+    { linkedCallers: { refused: "inspect this environment's worker storage" } },
+  ),
+  initiative_worker_cleanup: McpToolAccess.writesEnvironment(({ worker, preview, reason }, check) =>
+    Effect.gen(function* () {
+      const { id, store } = yield* storageOwner(worker);
+      const cleanup = yield* StorageCleanup.StorageCleanup;
+      const runs = yield* InitiativeRunStore.InitiativeRunStore;
+      const { thread } = yield* McpInvocationContext.McpInvocationContext;
+      const input = yield* Effect.serviceOption(McpClientInput.McpClientInput);
+      const sessions = Option.getOrUndefined(input)?.sessions;
+      const refuse = (message: string) => ({
+        worker,
+        status: "kept" as const,
+        action: "none" as const,
+        bytes: null,
+        reason: message,
+      });
+      if (
+        !thread ||
+        !sessions ||
+        !(yield* sessions.areApprovalRequestsShown(thread.providerInstanceId))
+      )
+        return refuse("Removal requires a T3 client that shows approval requests.");
+      const authorized = Effect.gen(function* () {
+        const membership = yield* store.membershipOf(id);
+        const current = yield* runs.current(id);
+        return (
+          membership?.role === "coordinator" &&
+          membership.halt === null &&
+          (!current || current.state === "finished" || current.supervised)
+        );
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (!(yield* authorized))
+        return refuse(
+          "Cleanup is unavailable during an autonomous run or while this initiative is paused.",
+        );
+      const candidate = yield* cleanup.workerStorage(worker, id);
+      if (candidate.status !== "preview") return { worker, ...candidate };
+      if (candidate.preview !== preview) return refuse("Preview changed. Inspect again.");
+      const answer = yield* McpClientInput.askApproval({
+        key: "worker-cleanup",
+        state: `worker-cleanup ${preview} ${JSON.stringify(reason)}`,
+        message: [
+          `Remove ${candidate.action === "worktree" ? "the checkout" : "generated folders"} for worker ${worker} on ${JSON.stringify(candidate.branch)}? Estimated ${candidate.bytes} bytes.`,
+          candidate.reason,
+          JSON.stringify(candidate.folders),
+          `Coordinator's reason: ${JSON.stringify(reason)}`,
+          `Decline to keep everything. Preview ${preview}.`,
+        ].join("\n"),
+      });
+      if (answer !== "accepted") return refuse(`No removal. Approval: ${answer}.`);
+      const context = yield* Effect.context<Effect.Services<typeof check>>();
+      const recheck = check.pipe(
+        Effect.provide(context),
+        Effect.andThen(authorized),
+        Effect.orElseSucceed(() => false),
+      );
+      return { worker, ...(yield* cleanup.workerStorage(worker, id, { preview, recheck })) };
     }),
   ),
 });
