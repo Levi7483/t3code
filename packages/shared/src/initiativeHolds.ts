@@ -52,6 +52,8 @@ export const TaskHoldCause = Schema.Literals([
   "task-open",
   "task-problem",
   "task-sent-back",
+  /** The user put it on hold, which only they end. */
+  "task-on-hold",
   "task-changed",
   "task-unapproved",
   /** It is queued or starting. */
@@ -203,6 +205,7 @@ const standingOfWorker = (
 
 const standingOfApproval = (plan: InitiativeTaskPlan | undefined, hadWorker: boolean): Standing => {
   if (plan?.approval === "changed") return user("task-changed", "approve");
+  if (plan?.onHold !== undefined) return user("task-on-hold", "approve");
   if (plan?.sentBack !== undefined) return user("task-sent-back", "approve");
   return hadWorker && plan?.approval !== "proposed"
     ? user("task-unchecked", "mark-done")

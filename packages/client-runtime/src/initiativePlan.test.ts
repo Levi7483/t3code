@@ -102,6 +102,7 @@ it.each<[string, Partial<InitiativeTask>]>([
     queued: group(plan(approved)),
     starting: group(plan({ ...approved, starting: true })),
     problem: group(plan(problem)),
+    onHold: group(plan({ onHold: { at, note: "" } })),
   }).toEqual({
     withoutPlan: [],
     none: [],
@@ -110,6 +111,7 @@ it.each<[string, Partial<InitiativeTask>]>([
     queued: ["queued"],
     starting: ["queued"],
     problem: ["problems"],
+    onHold: ["onHold"],
   });
   expect(awaitsApproval(task("a", { ...fields, plan: plan({ approval: "changed" }) }))).toBe(true);
   expect(awaitsApproval(task("a", { ...fields, plan: plan(approved) }))).toBe(false);
@@ -172,6 +174,7 @@ it("a queued task is in the group of blocked ones when something else than a wor
     problems: ["problem"],
     queued: ["slot"],
     blocked: ["paused"],
+    onHold: [],
   });
 });
 

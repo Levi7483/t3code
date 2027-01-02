@@ -218,6 +218,7 @@ interface StoredPlan {
   readonly decision: number;
   readonly sentBackAt: string | null;
   readonly sentBackNote: string | null;
+  readonly onHoldAt: string | null;
   readonly startCommandId: string | null;
   readonly problem: string | null;
   readonly retryAt: string | null;
@@ -445,13 +446,14 @@ export const keptWaitDetails = (sql: SqlClient.SqlClient) => sql`
 
 /**
  * What else to set in `initiative_task_plans` when a proposal or an approval ends. The model of a
- * task that was approved without a proposal is the coordinator's again.
+ * task that was approved without a proposal is the coordinator's again, unless `keepsModel`.
  */
-export const endDecision = (sql: SqlClient.SqlClient) => sql`
+export const endDecision = (sql: SqlClient.SqlClient, { keepsModel = false } = {}) => sql`
   decision = decision + 1,
   wait_details_json = ${keptWaitDetails(sql)},
   model_selection_json = CASE
-    WHEN proposed_at IS NOT NULL OR approved_at IS NULL THEN model_selection_json
+    WHEN ${keepsModel ? 1 : 0} OR proposed_at IS NOT NULL OR approved_at IS NULL
+      THEN model_selection_json
   END
 `;
 
@@ -827,6 +829,7 @@ const make = Effect.gen(function* () {
         model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
+        on_hold_at AS "onHoldAt",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
         rework_decision_id AS "reworkDecisionId", rework_pr_json AS "reworkPullRequest",
         rework_round AS "reworkRound", approved_by_run AS "approvedByRun", goal_fit AS "goalFit",
@@ -1214,9 +1217,15 @@ const make = Effect.gen(function* () {
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         `;
         if (usesUpApproval) {
+          // A hold outlasts this, so that the coordinator can't end one, and keeps its note.
+          const holds = yield* sql`
+            SELECT 1 FROM initiative_task_plans
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+              AND on_hold_at IS NOT NULL
+          `;
           yield* useUpApproval(initiativeId, id, {
             sent_back_at: null,
-            sent_back_note: null,
+            ...(holds.length > 0 ? {} : { sent_back_note: null }),
             ...("worker_thread_id" in values ? baseValues(null) : {}),
           });
         }

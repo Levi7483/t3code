@@ -57,6 +57,7 @@ const forkEntries = [
   ],
   [198, "InitiativeWaitDetails", () => import("./ForkMigrations/198_InitiativeWaitDetails.ts")],
   [199, "InitiativeQueueActions", () => import("./ForkMigrations/199_InitiativeQueueActions.ts")],
+  [200, "InitiativeTaskHolds", () => import("./ForkMigrations/200_InitiativeTaskHolds.ts")],
 ] as const;
 export const forkMigrationManifest = forkEntries.map(([id, name]) => [id, name] as const);
 const forkHead = Math.max(...forkMigrationManifest.map(([id]) => id));

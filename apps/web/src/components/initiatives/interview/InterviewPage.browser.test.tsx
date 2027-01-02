@@ -25,7 +25,7 @@ import {
   type FakeDriver,
   threadWithHistory,
 } from "../../../../test/fakeEnvironment";
-import { plannedTask, proposed } from "../../../../test/initiativePlanFixtures";
+import { plannedTask, proposed, queued } from "../../../../test/initiativePlanFixtures";
 import {
   decision,
   heldPullRequest,
@@ -1426,6 +1426,46 @@ it.for([
   expect(opened.server.calls).toMatchObject([
     { method: WS_METHODS.initiativeRunKeepAfterAll, input: { round: 1 } },
   ]);
+});
+
+it("puts only its own rework on hold, and goes on once one was decided elsewhere", async () => {
+  const id = "interview-rework-hold";
+  const astro = plannedTask("rework-1", "Rebuild it with Astro", proposed);
+  const pages = plannedTask("rework-2", "Move the pages over", proposed);
+  await using opened = await openInterview(
+    id,
+    {
+      run: { state: "rework", round: 2 },
+      decisions: [
+        decision(FRAMEWORK, [11], {
+          answer: "change",
+          answerText: "Use Astro",
+          changedTo: "Use Astro",
+          reworkState: "waiting",
+          reworkTaskIds: [astro.id, pages.id],
+        }),
+      ],
+      pullRequests: [heldPullRequest(11)],
+      plan: { tasks: [astro, pages, plannedTask("other", "Unrelated task", proposed)] },
+    },
+    "",
+  );
+  const { server, app } = opened;
+  // The board chooses all three, and the interview shares its form.
+  await page.getByRole("button", { name: "Review: Plan", exact: true }).click();
+  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Put on hold (3)" })).toBeVisible();
+  await app.router.navigate({ href: `/initiatives/${ENVIRONMENT_ID}/${id}/interview` });
+  const hold = (count: number) => page.getByRole("button", { name: `Put on hold (${count})` });
+  await expect.element(hold(2)).toBeVisible();
+  server.changeTask("rework-1", queued);
+  await hold(1).click();
+  await expect
+    .element(page.getByText(/No longer waiting for your approval: Rebuild it with Astro\./))
+    .toBeVisible();
+  await hold(1).click();
+  await vi.waitFor(() => expect(server.planCalls).toHaveLength(1));
+  expect(server.planCalls.map(({ input }) => input)).toEqual([{ ids: ["rework-2"], hold: true }]);
 });
 
 it("offers to try a pull request again that couldn't be marked ready", async () => {

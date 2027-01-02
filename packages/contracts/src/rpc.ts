@@ -560,6 +560,7 @@ import {
   InitiativePlanContinueInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
+  InitiativePlanTakeOffHoldInput,
   InitiativePlanWithdrawInput,
 } from "./initiativePlan.ts";
 import {
@@ -844,6 +845,7 @@ export const WS_METHODS = {
   initiativePlanApprove: "initiativePlan.approve",
   initiativePlanWithdraw: "initiativePlan.withdraw",
   initiativePlanSendBack: "initiativePlan.sendBack",
+  initiativePlanTakeOffHold: "initiativePlan.takeOffHold",
   initiativePlanSetWorkerLimit: "initiativePlan.setWorkerLimit",
   initiativePlanContinue: "initiativePlan.continue",
   initiativeQueueHistory: "initiativeQueue.history",
@@ -3068,6 +3070,12 @@ const WsInitiativePlanSendBackRpc = Rpc.make(WS_METHODS.initiativePlanSendBack, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativePlanTakeOffHoldRpc = Rpc.make(WS_METHODS.initiativePlanTakeOffHold, {
+  payload: InitiativePlanTakeOffHoldInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativePlanSetWorkerLimitRpc = Rpc.make(WS_METHODS.initiativePlanSetWorkerLimit, {
   payload: InitiativePlanSetWorkerLimitInput,
   success: Schema.Struct({}),
@@ -3397,6 +3405,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativePlanApproveRpc,
   WsInitiativePlanWithdrawRpc,
   WsInitiativePlanSendBackRpc,
+  WsInitiativePlanTakeOffHoldRpc,
   WsInitiativePlanSetWorkerLimitRpc,
   WsInitiativePlanContinueRpc,
   WsInitiativeQueueHistoryRpc,

@@ -114,6 +114,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.initiativePlanApprove]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativePlanWithdraw]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativePlanSendBack]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativePlanTakeOffHold]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativePlanSetWorkerLimit]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativePlanContinue]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeQueueLift]: AuthOrchestrationOperateScope,

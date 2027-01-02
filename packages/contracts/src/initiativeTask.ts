@@ -246,6 +246,8 @@ export const InitiativeTaskPlan = Schema.Struct({
   /** Why a queued task without a problem can't start yet. */
   waiting: ForwardCompatibleOptional(InitiativeTaskWait),
   sentBack: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, note: Schema.String })),
+  /** The user declined the proposal for now. The coordinator leaves it alone and isn't told. */
+  onHold: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, note: Schema.String })),
   /** What an autonomous run made of the proposal. Absent when none had to do with it. */
   run: Schema.optionalKey(
     Schema.Struct({

@@ -190,10 +190,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         );
         return capabilities;
       });
-      expect(yield* capabilitiesWith(Layer.empty)).toHaveProperty("initiativePlanApproval", true);
-      expect(
-        yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, false)),
-      ).not.toHaveProperty("initiativePlanApproval");
+      const withApproval = yield* capabilitiesWith(Layer.empty);
+      const without = yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, false));
+      for (const capability of ["initiativePlanApproval", "initiativeTaskHolds"]) {
+        expect(withApproval).toHaveProperty(capability, true);
+        expect(without).not.toHaveProperty(capability);
+      }
       // Runs need plan approval, so their own switch isn't enough.
       const layerNoRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, false);
       const layerNoApproval = Layer.succeed(InitiativePlanApproval, false);

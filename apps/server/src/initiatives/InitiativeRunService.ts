@@ -630,13 +630,13 @@ const make = Effect.gen(function* () {
 
   /**
    * Asks the coordinator once for more work when nothing goes on, and ends the run after that. A
-   * supervised run stays on for as long as something waits for the user.
+   * supervised run stays on for as long as something waits for the user or is on hold.
    */
   const lookForWork = Effect.fnUntraced(function* (run: StoredRun, isBeingChecked: boolean) {
     const { runId, coordinatorThreadId: initiativeId } = run;
     const list = yield* queue.list(initiativeId);
     const facts = yield* tasks.facts(initiativeId);
-    const { isGoing, isHeld, awaitsUser, stuck } = queueProgress(list, facts);
+    const { isGoing, isHeld, keepsOpen, stuck } = queueProgress(list, facts);
     const working = yield* workerStart.countRunning(initiativeId, { except: run.reviewThreadId });
     if (run.idleAskedAt !== null && working > 0) {
       yield* runs.move({
@@ -670,7 +670,7 @@ const make = Effect.gen(function* () {
       return Effect.as(end(run, "nothing-left", [...why, ...notDone].join("\n") || null), now);
     };
     if (run.idleAskedAt !== null && (yield* isAsked(run))) {
-      if (!run.supervised || !awaitsUser) return yield* giveUp();
+      if (!run.supervised || !keepsOpen) return yield* giveUp();
       // What the user decides takes a moment to reach the coordinator.
       idleSince.delete(runId);
       return Infinity;

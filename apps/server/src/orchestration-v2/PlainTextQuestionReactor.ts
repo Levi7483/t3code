@@ -357,6 +357,7 @@ const make = Effect.gen(function* () {
         (proposed_at IS NOT NULL AND approved_at IS NULL)
         OR approved_at > ${DateTime.formatIso(since)}
         OR sent_back_at > ${DateTime.formatIso(since)}
+        OR on_hold_at > ${DateTime.formatIso(since)}
       )
       UNION ALL
       SELECT 1 FROM initiative_queues

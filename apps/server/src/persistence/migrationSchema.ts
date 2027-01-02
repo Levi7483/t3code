@@ -171,6 +171,7 @@ const fork = [
     ),
     "idx_initiative_queue_actions_request",
   ],
+  [200, ...columns("initiative_task_plans", "on_hold_at")],
 ] as const;
 
 // Only migration constants enter this SQL. Read columns from the same set of tables

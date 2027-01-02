@@ -40,6 +40,7 @@ import {
   CHANGED_MESSAGE,
   HAS_WORKER_MESSAGE,
   holdLists,
+  onHold,
   plannedTask,
   proposed,
   queued,
@@ -1120,7 +1121,7 @@ it.each([
     asks: async () => {
       await button("Review: Plan").click();
       await button("Send back").click();
-      await button("Send back (1)").click();
+      await button("Ask for changes (1)").click();
     },
     on: "To do",
     endsIn: "To do",
@@ -1170,7 +1171,9 @@ it.each([
 const usable = (title: string) =>
   [...document.querySelectorAll("main button:not(:disabled)")]
     .map((element) => element.getAttribute("aria-label") ?? "")
-    .filter((name) => /^(Reorder|Actions for|Approve|Withdraw|Send back|Try again)\b/.test(name))
+    .filter((name) =>
+      /^(Reorder|Actions for|Approve|Withdraw|Send back|Take off hold|Try again)\b/.test(name),
+    )
     .filter((name) => name.endsWith(title));
 
 it.each<{
@@ -1720,6 +1723,41 @@ it("a card that waits for approval says so, and is approved from its button or m
     .toMatchTextContent(CHANGED_MESSAGE);
 });
 
+it("a card on hold says so with its note, and is taken off hold or approved from its menu", async () => {
+  await using opened = await openBoard("on-hold", {
+    tasks: [
+      plannedTask("csv", CSV, onHold("After the launch")),
+      plannedTask("notes", NOTES, onHold("")),
+      plannedTask("speed", SPEED, queuedAfter("csv")),
+      plannedTask("docs", DOCS),
+    ],
+  });
+  const { calls } = opened.server;
+  const waiting = "Waiting for your approval";
+  const heldCause = "You put it on hold. Approve it.";
+  await shows({ "To do": [CSV, NOTES, DOCS], "Needs you": [], Blocked: [SPEED] });
+  await expect.element(card("To do", CSV)).toMatchTextContent(/On hold.*After the launch/);
+  await expect.element(card("To do", CSV)).not.toMatchTextContent(waiting);
+  await expect.element(card("To do", NOTES)).toMatchTextContent("On hold");
+  await expect.element(card("To do", DOCS)).not.toMatchTextContent("On hold");
+  await expect.element(card("Blocked", SPEED)).toMatchTextContent(heldCause);
+  await act(CSV, "Take off hold");
+  await expect.element(card("To do", CSV)).toMatchTextContent(waiting);
+  await expect.element(card("To do", CSV)).not.toMatchTextContent("On hold");
+  await expect.element(card("Blocked", SPEED)).toMatchTextContent("It isn't approved. Approve it.");
+  await act(NOTES, "Approve");
+  await shows({ "To do": [CSV, DOCS], "Needs you": ["Plan"], Queued: [NOTES] });
+  await button(`Actions for ${DOCS}`).click();
+  await expect.element(page.getByRole("menuitem", { name: "Approve" })).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Take off hold" }))
+    .not.toBeInTheDocument();
+  expect(calls).toEqual([
+    { method: "initiativePlan.takeOffHold", input: { id: "csv" } },
+    approve("notes"),
+  ]);
+});
+
 /** The coordinator's own limit of one worker, with a hold if `until` is given. */
 const heldBack = (until?: string | null): InitiativeQueue["coordinator"] => {
   const at = "2026-03-17T19:12:28.000Z";
@@ -2103,6 +2141,7 @@ it("each blocked card says what holds it, what ends that, and whether it needs t
       text: string,
     ]
   > = [
+    ["held", onHold("Later"), {}, "Needs you", "You put it on hold. Approve it."],
     [
       "asks",
       {},

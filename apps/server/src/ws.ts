@@ -4230,6 +4230,11 @@ const layerWsRpc = (
               Effect.andThen(initiativePlans.sendBack(input)),
               Effect.as({}),
             ),
+          [WS_METHODS.initiativePlanTakeOffHold]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.takeOffHold(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.initiativePlanSetWorkerLimit]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativePlans.setWorkerLimit(input)),

@@ -139,6 +139,7 @@ const agentPlan = (
   ...(hold === undefined ? {} : { hold }),
   ...(plan.problem === undefined ? {} : { problem: plan.problem }),
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
+  ...(plan.onHold === undefined ? {} : { onHold: plan.onHold }),
   ...(plan.run === undefined ? {} : { run: plan.run }),
 });
 

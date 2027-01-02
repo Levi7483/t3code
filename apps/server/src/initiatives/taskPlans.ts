@@ -34,7 +34,10 @@ export interface TaskPlanRow {
   /** Goes up with each decision that ends, so a fingerprint from before it no longer fits. */
   readonly decision: number;
   readonly sentBackAt: string | null;
+  /** Also the note of a hold. */
   readonly sentBackNote: string | null;
+  /** Stays while a worker or an outcome hides the hold, which shows again after that. */
+  readonly onHoldAt: string | null;
   readonly startCommandId: string | null;
   readonly problem: string | null;
   readonly retryAt: string | null;
@@ -325,6 +328,9 @@ export const planTasks = ({
         ...(row === undefined || row.sentBackAt === null
           ? {}
           : { sentBack: { at: row.sentBackAt, note: row.sentBackNote ?? "" } }),
+        ...(row === undefined || row.onHoldAt === null || hasLiveWorker(task) || outcome !== null
+          ? {}
+          : { onHold: { at: row.onHoldAt, note: row.sentBackNote ?? "" } }),
         ...(commitsLeftOut > 0 ? { commitsLeftOut } : {}),
         ...(row?.run === undefined ? {} : { run: row.run }),
       };

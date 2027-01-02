@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
+import {
+  canApproveUnproposed,
+  initiativePlanGroups,
+} from "@t3tools/client-runtime/initiative-plan";
 import {
   initiativeTaskDrop,
   type InitiativeTaskRow,
@@ -41,6 +44,7 @@ import { useInitiativeNotice } from "./initiativeNotices";
 import { useInitiativeTaskDrafts, useSavedNewTask } from "./initiativeTaskDrafts";
 import { NotLoaded, PanelMessage, RetryLine, UpdatesStopped } from "./PanelMessage";
 import { PlanApproval } from "./PlanApproval";
+import { PlanOnHold } from "./PlanOnHold";
 import { PlanQueue } from "./PlanQueue";
 import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
@@ -94,6 +98,7 @@ export const layoutOf = ({
       task.plan.problem,
       task.plan.waiting,
       task.plan.commitsLeftOut,
+      task.plan.onHold,
     ],
     task.worker && [task.worker.pullRequests.length, task.worker.gone, stage === "in-review"],
   ]);
@@ -129,8 +134,8 @@ function LoadedTasks({
   const plan = usePlanActions(threadRef);
   useForgetDecided(threadRef);
   const holds = useInitiativeHolds(threadKey(threadRef));
-  const { awaiting, problems, queued, blocked } = initiativePlanGroups(tasks, holds);
-  const planned = [...awaiting, ...problems, ...queued, ...blocked];
+  const { awaiting, problems, queued, blocked, onHold } = initiativePlanGroups(tasks, holds);
+  const planned = [...awaiting, ...problems, ...queued, ...blocked, ...onHold];
   const plannedIds = new Set(planned.map(({ id }) => id));
   const listed = ordered.filter(({ task }) => !plannedIds.has(task.id));
   const open = listed.filter(({ finished }) => !finished);
@@ -191,7 +196,7 @@ function LoadedTasks({
       pageRow?.task.id,
       queue === null,
       queue?.stopped == null,
-      ...[awaiting, problems, queued, blocked].map((group) => group.map(({ id }) => id)),
+      ...[awaiting, problems, queued, blocked, onHold].map((group) => group.map(({ id }) => id)),
     ]),
   );
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
@@ -260,6 +265,7 @@ function LoadedTasks({
       if (!canChange || row === undefined) return null;
       if (plan.busy.includes(id)) return <Spinner size="sm" />;
       const place = sectionIds.indexOf(id);
+      const onApprove = (chosen: PlanVersion) => void plan.approve([chosen]);
       return (
         <InitiativeTaskMenu
           row={{ ...row, finished: false }}
@@ -271,11 +277,8 @@ function LoadedTasks({
               if (overId !== undefined) move(id, overId, sectionIds);
             },
           }}
-          startWithout={{
-            threadRef,
-            version,
-            onApprove: (chosen) => void plan.approve([chosen]),
-          }}
+          approve={canApproveUnproposed(row) ? { version, onApprove } : undefined}
+          startWithout={{ threadRef, version, onApprove }}
           onDecide={decide}
         />
       );
@@ -349,6 +352,7 @@ function LoadedTasks({
                   )}
                   <PlanApproval {...planSection} />
                   <PlanQueue {...planSection} />
+                  <PlanOnHold {...planSection} />
                 </div>
               )}
               {canChange || canShowBanner ? (

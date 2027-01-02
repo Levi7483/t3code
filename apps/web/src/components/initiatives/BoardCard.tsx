@@ -16,6 +16,7 @@ import type { UnsavedPlace } from "./initiativeTaskDrafts";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
 import { LinearLabels } from "./LinearLabels";
+import { HoldNote } from "./PlanOnHold";
 import { PlanRefusal, UnsavedLine } from "./PlanTaskInfo";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanVersion } from "./usePlanActions";
@@ -28,6 +29,7 @@ export interface BoardCardActions {
   readonly onMove: (id: InitiativeTaskId, to: InitiativeTaskMenuMove) => void;
   readonly onApprove: (versions: ReadonlyArray<PlanVersion>) => void;
   readonly onWithdraw: (id: InitiativeTaskId) => void;
+  readonly onTakeOffHold: (id: InitiativeTaskId) => void;
 }
 
 /** Opens the task beside the board. Focus comes back here when it closes. */
@@ -164,6 +166,7 @@ export const BoardCard = memo(function BoardCard({
   onMove,
   onApprove,
   onWithdraw,
+  onTakeOffHold,
 }: BoardCardActions & {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
@@ -190,6 +193,7 @@ export const BoardCard = memo(function BoardCard({
     plan?.starting === false &&
     column !== "queued" &&
     (row.stage === "todo" || (row.stage === "blocked" && awaitsApproval(row.task)));
+  const isOnHold = plan?.onHold !== undefined && row.stage === "todo";
   const approve = (chosen: PlanVersion) => onApprove([chosen]);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -208,6 +212,7 @@ export const BoardCard = memo(function BoardCard({
               plan === undefined ? undefined : { threadRef, version, onApprove: approve }
             }
             onWithdraw={isWaiting && plan?.starting === false ? onWithdraw : undefined}
+            onTakeOffHold={isOnHold ? onTakeOffHold : undefined}
             onDecide={onDecide}
           />
         )}
@@ -227,6 +232,13 @@ export const BoardCard = memo(function BoardCard({
         <p className="text-xs text-secondary-label">
           <T>Starting…</T>
         </p>
+      ) : isOnHold ? (
+        <div className="text-xs text-secondary-label">
+          <p>
+            <T>On hold</T>
+          </p>
+          <HoldNote task={row.task} />
+        </div>
       ) : null}
     </div>
   );

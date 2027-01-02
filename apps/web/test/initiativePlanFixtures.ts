@@ -12,6 +12,7 @@ import type {
   InitiativePlanContinueInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
+  InitiativePlanTakeOffHoldInput,
   InitiativePlanWithdrawInput,
 } from "@t3tools/contracts/initiativePlan";
 import {
@@ -69,6 +70,7 @@ export const plannedTask = (
   },
 });
 export const proposed = { approval: "proposed" } as const;
+export const onHold = (note: string) => ({ onHold: { at: AT, note } });
 export const queued = { approval: "approved", queued: true } as const;
 /** Approved, and the server says that these tasks aren't done. */
 export const queuedAfter = (...ids: ReadonlyArray<string>) => {
@@ -166,6 +168,8 @@ export interface ServePlanOptions {
   readonly announced?: boolean;
   /** False for a server that can't take a dependency off a task. */
   readonly removesDependencies?: boolean;
+  /** False for a server that would take a hold for a request for changes. */
+  readonly holdsTasks?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
   /** Whether initiatives can run on their own. */
@@ -236,6 +240,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativeTasks: true,
         initiativePlanApproval: options.announced ?? true,
         initiativeDependencyRemoval: options.removesDependencies ?? true,
+        initiativeTaskHolds: options.holdsTasks ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
         initiativeRuns: options.runs ?? false,
@@ -297,6 +302,14 @@ export function servePlan(id: string, options: ServePlanOptions) {
     "id" in sent &&
     list.update((same) => same).tasks.find(({ id: task }) => task === sent.id)?.plan?.starting ===
       true;
+  /** The first of the tasks sent that doesn't wait for approval, which the server refuses. */
+  const decidedAlready = (sent: object) => {
+    const ids = "ids" in sent ? (sent.ids as ReadonlyArray<InitiativeTaskId>) : [];
+    const { tasks } = list.update((same) => same);
+    return ids
+      .map((id) => tasks.find((task) => task.id === id)!)
+      .find(({ plan }) => plan?.approval !== "proposed" && plan?.approval !== "changed");
+  };
 
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
   const answer = <Input extends { readonly initiativeId: ThreadId }>(
@@ -308,11 +321,21 @@ export function servePlan(id: string, options: ServePlanOptions) {
         Effect.suspend(() => {
           const { initiativeId: _, ...sent } = input;
           const index = calls.push({ method, input: sent }) - 1;
-          const saved = Effect.suspend(() =>
-            method === WS_METHODS.initiativePlanWithdraw && isStarting(sent)
-              ? refusedChange(STARTING_MESSAGE)
-              : Effect.sync(() => save(input)),
-          );
+          const saved = Effect.suspend(() => {
+            if (method === WS_METHODS.initiativePlanWithdraw && isStarting(sent)) {
+              return refusedChange(STARTING_MESSAGE);
+            }
+            const decided =
+              method === WS_METHODS.initiativePlanSendBack ? decidedAlready(sent) : undefined;
+            return decided === undefined
+              ? Effect.sync(() => save(input))
+              : Effect.fail(
+                  new InitiativeTaskError({
+                    reason: "wrong-status",
+                    message: `"${decided.title}" isn't waiting for your approval.`,
+                  }),
+                );
+          });
           return options.reply?.(saved, index) ?? saved;
         }),
       ),
@@ -339,7 +362,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
       setTasks((entries) =>
         entries.map((entry) => {
           if (entry.id !== task) return entry;
-          const { problem: _, ...plan } = entry.plan!;
+          const { problem: _, onHold: _hold, ...plan } = entry.plan!;
           if (withoutWaitingFor === undefined) return { ...entry, plan: { ...plan, ...queued } };
           const { waiting: _wait, openWaits = [], ...rest } = plan;
           const isKept = (other: InitiativeTaskId) => other !== withoutWaitingFor;
@@ -365,10 +388,21 @@ export function servePlan(id: string, options: ServePlanOptions) {
     decided(task, { approval: "none", queued: false });
     return {};
   });
-  answer(WS_METHODS.initiativePlanSendBack, ({ ids, note }: InitiativePlanSendBackInput) => {
+  answer(WS_METHODS.initiativePlanSendBack, ({ ids, note, hold }: InitiativePlanSendBackInput) => {
+    const given = { at: AT, note: note ?? "" };
     for (const task of ids) {
-      decided(task, { approval: "none", sentBack: { at: AT, note: note ?? "" } });
+      decided(task, { approval: "none", ...(hold ? { onHold: given } : { sentBack: given }) });
     }
+    return {};
+  });
+  answer(WS_METHODS.initiativePlanTakeOffHold, ({ id: task }: InitiativePlanTakeOffHoldInput) => {
+    decided(task, proposed);
+    setTasks((tasks) =>
+      tasks.map((entry) => {
+        const { onHold: _, ...plan } = entry.plan!;
+        return entry.id === task ? { ...entry, plan } : entry;
+      }),
+    );
     return {};
   });
   answer(

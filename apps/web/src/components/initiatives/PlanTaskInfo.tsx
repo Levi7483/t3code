@@ -94,6 +94,7 @@ export const factsLayout = (
 ) =>
   plan && [
     plan.approval,
+    plan.onHold,
     plan.modelSelection,
     plan.expectedFiles,
     plan.run,

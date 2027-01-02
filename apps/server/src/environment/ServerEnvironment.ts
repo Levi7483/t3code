@@ -323,7 +323,13 @@ export const make = Effect.gen(function* () {
       initiativeTasks: true,
       initiativeLinear: true,
       initiativeLinearSuggestions: true,
-      ...(planApproval ? { initiativePlanApproval: true, initiativeDependencyRemoval: true } : {}),
+      ...(planApproval
+        ? {
+            initiativePlanApproval: true,
+            initiativeDependencyRemoval: true,
+            initiativeTaskHolds: true,
+          }
+        : {}),
       // A run approves plans itself, so it needs the approvals.
       ...(planApproval && runs ? { initiativeRuns: true, initiativeSupervisedRuns: true } : {}),
       npmReleaseLookup: true,

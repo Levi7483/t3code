@@ -277,6 +277,13 @@ describe("taskHolds", () => {
       "fix-problem",
     ],
     ["was sent back", task("P", { sentBack: { at: AT, note: "" } }), "task-sent-back", "approve"],
+    ["is on hold", task("P", { onHold: { at: AT, note: "" } }), "task-on-hold", "approve"],
+    [
+      "is on hold, and had a worker",
+      task("P", { onHold: { at: AT, note: "" } }, worker({ gone: "deleted" })),
+      "task-on-hold",
+      "approve",
+    ],
     ["was changed", task("P", { approval: "changed" }), "task-changed", "approve"],
     ["was proposed", task("P", { approval: "proposed" }), "task-unapproved", "approve"],
     ["wasn't proposed", task("P"), "task-unapproved", "approve"],

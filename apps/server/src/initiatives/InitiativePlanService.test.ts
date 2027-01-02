@@ -1,5 +1,11 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type {
   InitiativeTaskError,
@@ -9,6 +15,7 @@ import type {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -411,17 +418,22 @@ it.effect("an approval can be withdrawn until the task's start has begun", () =>
   ),
 );
 
-it.effect("only a proposed task keeps its model once its approval is gone", () =>
+it.effect("only a task that was proposed or put on hold keeps its model without its approval", () =>
   withServer((kit) =>
     Effect.gen(function* () {
       const website = yield* alone(kit);
-      for (const id of ["Withdrawn", "Reopened"]) yield* website.create(id);
+      const edited = ["Sent back", "Held", "Lifted"];
+      for (const id of ["Withdrawn", "Reopened", ...edited]) yield* website.create(id);
       yield* website.propose([proposal("Proposed")]);
-      yield* approve(website, ["Withdrawn", "Reopened", "Proposed"]);
+      yield* approve(website, ["Withdrawn", "Reopened", ...edited, "Proposed"]);
       for (const id of ["Withdrawn", "Proposed"]) yield* website.withdraw(id);
+      for (const id of edited) yield* website.update(id, { description: "More" });
+      yield* website.sendBack(["Sent back"]);
+      yield* website.putOnHold(["Held", "Lifted"]);
       yield* website.update("Reopened", { resolution: "done" });
       yield* website.update("Reopened", { resolution: null });
       yield* website.switchModel(modelOf("gpt-6"));
+      yield* website.takeOffHold("Lifted");
       const models = Object.entries(yield* plans(website)).map(([id, { modelSelection }]) => [
         id,
         modelSelection.model,
@@ -429,6 +441,9 @@ it.effect("only a proposed task keeps its model once its approval is gone", () =
       expect(models).toEqual([
         ["Withdrawn", "gpt-6"],
         ["Reopened", "gpt-6"],
+        ["Sent back", "gpt-6"],
+        ["Held", "gpt-5"],
+        ["Lifted", "gpt-5"],
         ["Proposed", "gpt-5"],
       ]);
     }),
@@ -469,8 +484,9 @@ it.effect("an archived initiative takes no change to its plan or its limit", () 
   withServer((kit) =>
     Effect.gen(function* () {
       const website = yield* alone(kit);
-      yield* website.propose([proposal("Proposed"), proposal("Approved")]);
+      yield* website.propose(["Proposed", "Approved", "On hold"].map((id) => proposal(id)));
       yield* approve(website, ["Approved"]);
+      yield* website.putOnHold(["On hold"]);
       const { fingerprint } = (yield* plans(website)).Proposed!;
       yield* website.archive;
       const before = yield* kit.saved;
@@ -479,6 +495,8 @@ it.effect("an archived initiative takes no change to its plan or its limit", () 
         Effect.asVoid(website.approve([{ id: taskId("Proposed"), fingerprint: fingerprint! }])),
         website.withdraw("Approved"),
         website.sendBack(["Proposed"]),
+        website.putOnHold(["Proposed"]),
+        website.takeOffHold("On hold"),
         website.setWorkerLimit(5),
         website.continueQueue(NOW),
       ];
@@ -533,6 +551,325 @@ it.effect("proposals are sent back together or not at all, with the user's note"
         { at: NOW, note: "" },
         undefined,
       ]);
+    }),
+  ),
+);
+
+it.effect("the user puts proposals on hold together or not at all, and takes each off again", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      const own = modelOf("gpt-5-mini");
+      yield* website.propose([
+        ...["A", "B", "C", "Edited", "Approved"].map((id) => proposal(id)),
+        proposal("After", { waitsFor: ["A"], modelSelection: own, expectedFiles: ["src"] }),
+      ]);
+      yield* approve(website, ["Edited", "Approved"]);
+      yield* website.update("Edited", { title: "Changed" });
+      const before = yield* kit.saved;
+      const seen = yield* plans(website);
+      const notWaiting = (id: string) => ({
+        reason: "wrong-status",
+        message: `"${id}" isn't waiting for your approval.`,
+      });
+      expect(yield* refusal(website.putOnHold(["A", "Approved"], "Not yet"))).toEqual(
+        notWaiting("Approved"),
+      );
+      expect(yield* refusal(website.putOnHold(["A"], "n".repeat(2_001)))).toEqual({
+        reason: "too-long",
+        message: "The note can be at most 2,000 characters.",
+      });
+      expect(yield* kit.saved).toEqual(before);
+      yield* kit.sql`
+        CREATE TRIGGER refuse_plans BEFORE UPDATE ON initiative_task_plans
+        WHEN old.task_id = 'After' BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      expect((yield* refusal(website.putOnHold(["A", "After"]))).message).toBe(
+        "T3 Code couldn't put the tasks on hold. Nothing was changed. Try again.",
+      );
+      expect(yield* kit.saved).toEqual(before);
+      yield* kit.sql`DROP TRIGGER refuse_plans`;
+
+      yield* TestClock.setTime(1_000);
+      yield* website.putOnHold(["After"]);
+      yield* website.putOnHold(["A", "Edited"], "  Not yet\n");
+      const at = "1970-01-01T00:00:01.000Z";
+      const held = yield* plans(website);
+      expect(
+        Object.entries(held).map(([id, plan]) => [id, plan.approval, plan.onHold, plan.sentBack]),
+      ).toEqual([
+        ["A", "none", { at, note: "Not yet" }, undefined],
+        ["B", "proposed", undefined, undefined],
+        ["C", "proposed", undefined, undefined],
+        ["Edited", "none", { at, note: "Not yet" }, undefined],
+        ["Approved", "approved", undefined, undefined],
+        ["After", "none", { at, note: "" }, undefined],
+      ]);
+      expect([held.B, held.C, held.Approved]).toEqual([seen.B, seen.C, seen.Approved]);
+      // Another window still shows it as it was proposed.
+      expect(yield* refusal(website.putOnHold(["B", "A"]))).toEqual(notWaiting("A"));
+      const { results } = yield* website.approve([
+        { id: taskId("After"), fingerprint: seen.After!.fingerprint! },
+      ]);
+      expect(results[0]!.refused?.reason).toBe("changed");
+      expect(yield* plans(website)).toEqual(held);
+
+      yield* website.switchModel(modelOf("gpt-6"));
+      yield* kit.sql`
+        CREATE TRIGGER refuse_plans BEFORE UPDATE ON initiative_task_plans
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      expect((yield* refusal(website.takeOffHold("After"))).message).toBe(
+        "T3 Code couldn't take the task off hold. Try again.",
+      );
+      yield* kit.sql`DROP TRIGGER refuse_plans`;
+      yield* website.takeOffHold("After");
+      // Only the fingerprint is new, so that nothing sent before the hold approves it.
+      expect((yield* plans(website)).After).toEqual({
+        ...seen.After,
+        fingerprint: expect.any(String),
+      });
+      expect((yield* plans(website)).After!.fingerprint).not.toBe(seen.After!.fingerprint);
+      yield* website.takeOffHold("Edited");
+      expect((yield* plans(website)).Edited).toMatchObject({ approval: "proposed" });
+      const lifted = yield* kit.saved;
+      for (const id of ["After", "B", "Approved"]) yield* website.takeOffHold(id);
+      expect(yield* kit.saved).toEqual(lifted);
+      expect(yield* refusal(website.takeOffHold("Gone"))).toEqual({
+        reason: "not-found",
+        message: "Task not found.",
+      });
+
+      // Approving one on hold ends the hold for good, also once that is withdrawn.
+      yield* approve(website, ["A"]);
+      expect((yield* plans(website)).A).toMatchObject({ approval: "approved", queued: true });
+      expect((yield* plans(website)).A).not.toHaveProperty("onHold");
+      yield* website.withdraw("A");
+      expect((yield* plans(website)).A).toMatchObject({
+        approval: "proposed",
+        modelSelection: COORDINATORS,
+      });
+      expect((yield* plans(website)).A).not.toHaveProperty("onHold");
+    }),
+  ),
+);
+
+it.effect("nothing is put on hold together with a task that was finished in Linear", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      kit.linear.issue(1, { title: "From Linear", state: started });
+      yield* website.link(WEBSITE);
+      const { id } = (yield* website.planned).tasks[0]!;
+      yield* website.propose([proposal("Open"), proposal(id, { title: "From Linear" })]);
+      kit.linear.issue(1, { title: "From Linear", state: done });
+      yield* website.refresh("button");
+      const before = yield* kit.saved;
+      expect(yield* refusal(website.putOnHold(["Open", id], "Not yet"))).toEqual({
+        reason: "wrong-status",
+        message: `"From Linear" isn't waiting for your approval.`,
+      });
+      expect(yield* kit.saved).toEqual(before);
+    }),
+  ),
+);
+
+it.effect("a task on hold is proposed again only once the user has brought it up", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const thread = ThreadId.make("somewhere");
+      const run = RunId.make("run:somewhere");
+      const fromUser = {};
+      // What is saved after the hold, if anything, and whether that lets the coordinator go on.
+      const messages = {
+        none: [null, false],
+        "the user, web": [fromUser, true],
+        "the user, mobile": [{ creationSource: "mobile" }, true],
+        "the user, in another chat": [{ threadId: thread }, false],
+        "the app, compacting when the user returns": [
+          { text: "/compact", idleCompaction: "onReturn" },
+          false,
+        ],
+        "an answer of the coordinator": [{ role: "assistant", createdBy: "agent" }, false],
+        "an agent": [{ createdBy: "agent", creationSource: "mcp" }, false],
+        "another thread": [{ senderThreadId: thread }, false],
+        "a linked environment": [
+          { linkedSender: { environmentId: "environment", threadId: thread, title: "Else" } },
+          false,
+        ],
+        "T3 Code": [{ createdBy: "system", creationSource: "server" }, false],
+        "T3 Code for the user": [{ creationSource: "server" }, false],
+        "a schedule": [{ scheduledTaskId: "scheduled" }, false],
+        "a guest": [
+          {
+            context: {
+              version: 1,
+              guest: { guestMessageId: "guest", name: "Gus", text: "Go on" },
+              records: [],
+            },
+          },
+          false,
+        ],
+        "a notification": [
+          {
+            notification: {
+              source: { kind: "delegated_task", taskIds: [] },
+              outcome: "completed",
+              summary: "Done",
+            },
+          },
+          false,
+        ],
+        "a worker's result": [
+          { delegatedCompletion: { parentRunId: run, generation: 1, taskIds: [] } },
+          false,
+        ],
+        "a workflow": [{ workflowScript: true }, false],
+      } as const;
+      const say = (initiative: LinkedInitiative, at: number, change: object) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(at);
+          const now = yield* DateTime.now;
+          const payload = {
+            id: MessageId.make(`message:${initiative.initiativeId}:${at}`),
+            threadId: initiative.initiativeId,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            text: "Go on with Held.",
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: now,
+            updatedAt: now,
+            ...change,
+          } as OrchestrationV2ConversationMessage;
+          yield* kit.record({ type: "message.updated", threadId: payload.threadId, payload });
+        });
+      yield* kit.createThread(thread, yield* kit.createProject("else", null));
+      const cases = Object.entries(messages).flatMap(([name, [change, isUsers]]) =>
+        ([undefined, false, true] as const).map(
+          (userRaised) => [name, change, userRaised, isUsers && userRaised === true] as const,
+        ),
+      );
+      const outcomes: Array<readonly [string, boolean | undefined, boolean]> = [];
+      for (const [index, [name, change, userRaised, allowed]] of cases.entries()) {
+        const website = yield* alone(kit, `website-${index}`);
+        const start = index * 10_000;
+        yield* website.propose([proposal("Held"), proposal("Waiting")]);
+        // What the user wrote before the hold doesn't count.
+        yield* say(website, start + 1_000, fromUser);
+        yield* TestClock.setTime(start + 2_000);
+        yield* website.putOnHold(["Held"], "Not yet");
+        if (change !== null) yield* say(website, start + 3_000, change);
+        yield* TestClock.setTime(start + 4_000);
+        const raised = userRaised === undefined ? {} : { userRaised };
+        // Nothing of it matters for a task that isn't on hold.
+        yield* website.propose([proposal("Waiting", { title: "Renamed", ...raised })]);
+        const before = yield* website.planned;
+        const again = website.propose([
+          proposal("New"),
+          proposal("Held", { title: "Other words", ...raised }),
+        ]);
+        if (allowed) {
+          yield* again;
+          const { Held } = yield* plans(website);
+          expect.soft(Held, name).toMatchObject({ approval: "proposed" });
+          expect.soft(Held, name).not.toHaveProperty("onHold");
+        } else {
+          expect.soft(yield* Effect.flip(again), name).toMatchObject({
+            reason: "wrong-status",
+            message:
+              'The user put these tasks on hold: "Held" (Held). Nothing was saved. Leave them alone and propose the other tasks without them. Once the user has written here after the hold and brought one up, propose it again with userRaised set to true.',
+          });
+          expect.soft(yield* website.planned, name).toEqual(before);
+        }
+        outcomes.push([name, userRaised, (yield* plans(website)).Held!.onHold === undefined]);
+      }
+      expect(outcomes).toEqual(cases.map(([name, , raised, allowed]) => [name, raised, allowed]));
+
+      // Each one goes by its own hold.
+      const website = yield* alone(kit, "several");
+      const start = cases.length * 10_000;
+      yield* website.propose(["A", "B", "C"].map((id) => proposal(id)));
+      yield* website.putOnHold(["A"]);
+      yield* say(website, start, fromUser);
+      yield* TestClock.setTime(start + 1_000);
+      yield* website.putOnHold(["B", "C"]);
+      const userRaised = true;
+      const all = ["A", "B", "C"].map((id) => proposal(id, { userRaised }));
+      expect((yield* refusal(website.propose(all))).message).toMatch(
+        /^The user put these tasks on hold: "B" \(B\), "C" \(C\)\. Nothing was saved\./,
+      );
+      expect(yield* approvals(website)).toEqual({ A: "none", B: "none", C: "none" });
+      yield* website.propose(all.slice(0, 1));
+      expect(yield* approvals(website)).toEqual({ A: "proposed", B: "none", C: "none" });
+
+      // A message that a turn ended without reading is saved again, with the time of that.
+      const unread = { id: MessageId.make("message:unread") };
+      yield* website.takeOffHold("B");
+      yield* say(website, start + 2_000, unread);
+      yield* TestClock.setTime(start + 3_000);
+      yield* website.putOnHold(["B"]);
+      yield* say(website, start + 4_000, unread);
+      expect((yield* refusal(website.propose(all.slice(1, 2)))).reason).toBe("wrong-status");
+    }),
+  ),
+);
+
+it.effect("only the user ends a hold, whatever else happens to the task", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      type Update = Parameters<typeof website.update>[1];
+      const agent = (input: Update) => (id: string) => website.update(id, input);
+      const user = (input: Update) => (id: string) => website.update(id, input, "user");
+      const worker = (id: string) => kit.createThread(id, website.projectId, website.initiativeId);
+      const link = (id: string) =>
+        Effect.flatMap(worker(id), (thread) => website.update(id, { worker: thread.id }));
+      const linkAndDelete = (id: string) =>
+        Effect.gen(function* () {
+          const thread = yield* worker(id);
+          yield* website.update(id, { worker: thread.id });
+          yield* kit.saveThread("thread.deleted", { ...thread, deletedAt: thread.createdAt });
+        });
+      const rows = [
+        ["nothing", [], true],
+        ["agent: title and description", [agent({ title: "Else", description: "More" })], true],
+        ["agent: issue", [agent({ issue: issue("WEB-1") })], true],
+        ["agent: order", [agent({ after: null })], true],
+        ["user: title", [user({ title: "Mine" })], true],
+        ["agent: worker", [link], false],
+        ["agent: worker and off again", [link, agent({ worker: null })], true],
+        ["worker deleted", [linkAndDelete], true],
+        ["agent: done", [agent({ resolution: "done" })], false],
+        [
+          "agent: canceled and back",
+          [agent({ resolution: "canceled" }), agent({ resolution: null })],
+          true,
+        ],
+        ["user: done and back", [user({ resolution: "done" }), user({ resolution: null })], true],
+        ["withdrawn", [(id: string) => website.withdraw(id)], true],
+      ] as const;
+      yield* website.propose(rows.map(([name]) => proposal(name)));
+      yield* website.putOnHold(
+        rows.map(([name]) => name),
+        "Not yet",
+      );
+      for (const [name, changes] of rows) for (const change of changes) yield* change(name);
+      yield* website.pause;
+      yield* website.resume;
+      yield* website.archive;
+      yield* website.unarchive;
+      const after = yield* plans(website);
+      expect(rows.map(([name]) => [name, after[name]!.approval, after[name]!.onHold])).toEqual(
+        rows.map(([name, , shown]) => [
+          name,
+          "none",
+          shown ? { at: NOW, note: "Not yet" } : undefined,
+        ]),
+      );
     }),
   ),
 );
