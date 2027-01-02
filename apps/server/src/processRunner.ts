@@ -19,6 +19,7 @@ import {
   decodeUtf8,
   type CollectedUint8StreamText,
 } from "@t3tools/provider-core/server/collectStreamText";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -353,6 +354,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       // Synchronous spawn throws arrive as defects; recover them too so callers see typed spawn failures.
       Effect.catchDefect((cause) => Effect.fail(toSpawnError(cause))),
     );
+  yield* WriteGate.askBefore("process").pipe(Effect.mapError(toSpawnError));
   const child = yield* input.onSpawn === undefined
     ? spawn
     : spawn.pipe(

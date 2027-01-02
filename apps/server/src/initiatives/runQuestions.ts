@@ -36,7 +36,7 @@ export const deliveryFailureItemId = (requestId: RuntimeRequestId | string) =>
   `turn-item:runtime-request-delivery-failure:${requestId}`;
 
 const decideYourself = (id: InitiativeRunDecisionId) =>
-  `The user is away and has asked you to decide this yourself. Pick the best option, go on, and save the choice with initiative_run_record, id "${id}": what you chose, why, how sure you are and what that rests on, and whether it can be undone. Don't do more than your task because of this answer. If this needs a password, key or sign-in, leave that part out and save it as left-for-you.`;
+  `The user is away and has asked you to decide this yourself. Pick the best option, go on, and save the choice with initiative_run_record, id "${id}": what you chose, why, how sure you are and what that rests on, and whether it can be undone. If it can't, say in consequence what can't be undone later. Don't do more than your task because of this answer. If this needs a password, key or sign-in, leave that part out and save it as left-for-you.`;
 
 const takesText = (question: OrchestrationV2UserInputQuestion) =>
   question.allowCustomAnswer !== false &&

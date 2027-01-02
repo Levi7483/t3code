@@ -19,6 +19,7 @@ import { readSourceControlHostSettings } from "@t3tools/source-control-core/shar
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitHubClient from "../shared/definition.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
@@ -391,6 +392,22 @@ describe("GitHub requests with the app sign-in", () => {
       const response = yield* readUser;
       expect(JSON.parse(response.body)).toEqual({ login: "gh-token" });
       expect(requests.map((sent) => sent.token)).toEqual(["ghu_current", "gh-token"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("doesn't ask again with the user's own credential when it may no longer send", () => {
+    const { layer, requests } = harness({
+      signIns: { "github.com": session() },
+      handle: () => ({ status: 404, body: {} }),
+    });
+    return Effect.gen(function* () {
+      const ask = Effect.sync(() => requests.length === 0);
+      yield* readUser.pipe(
+        WriteGate.gated,
+        Effect.provideService(WriteGate.WriteGate, { ask, at: null }),
+        Effect.exit,
+      );
+      expect(requests.map((sent) => sent.token)).toEqual(["ghu_current"]);
     }).pipe(Effect.provide(layer));
   });
 

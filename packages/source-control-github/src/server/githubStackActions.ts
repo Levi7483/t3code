@@ -3,6 +3,7 @@ import type {
   PullRequestMergeMethod,
   PullRequestStackHead,
 } from "@t3tools/contracts/pullRequest";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import * as GraphQLClient from "effect/graphql/GraphQLClient";
@@ -260,7 +261,10 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
         sha: target.headSha,
       },
     })
-    .pipe(Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined));
+    .pipe(
+      Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined),
+      WriteGate.gated,
+    );
   let result = yield* decode(request.body);
   const deadline = (yield* Clock.currentTimeMillis) + 5 * 60_000;
   for (

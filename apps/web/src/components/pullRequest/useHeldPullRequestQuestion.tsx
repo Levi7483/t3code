@@ -197,7 +197,7 @@ function HeldPullRequestPopup({
             return (
               <div key={initiativeId}>
                 {unanswered.length === 0 ? (
-                  <p>{gt`Every decision of “${{ name }}” so far is answered, but its interview isn't finished.`}</p>
+                  <p>{gt`Nothing in “${{ name }}” needs your answer now, but its interview isn't finished.`}</p>
                 ) : (
                   <>
                     <p>

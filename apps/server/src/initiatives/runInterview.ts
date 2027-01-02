@@ -17,6 +17,7 @@ import {
   isAnswerable,
   isAnswerRequired,
   isOneWayDoor,
+  isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -128,15 +129,19 @@ export const decisionsMeant = <
   );
 
 const DECISION_FIELDS = ["question", "choice", "reason", "confidence", "undoable"] as const;
+const PERMISSION_FIELDS = ["question", "choice", "reason", "undoable"] as const;
 
 /** What an agent still has to pass before the item can be saved as this kind. */
 export const missingFields = (
-  kind: InitiativeRunDecisionKind,
+  kind: InitiativeRunDecisionKind | "permission",
   item: { readonly [Field in (typeof DECISION_FIELDS)[number]]?: unknown },
 ) =>
-  (kind === "decision" ? DECISION_FIELDS : (["question"] as const)).filter(
-    (field) => item[field] === undefined || item[field] === null,
-  );
+  (kind === "decision"
+    ? DECISION_FIELDS
+    : kind === "permission"
+      ? PERMISSION_FIELDS
+      : (["question"] as const)
+  ).filter((field) => item[field] === undefined || item[field] === null);
 
 interface PullRequestKey {
   readonly host: string;
@@ -469,6 +474,7 @@ interface ReviewedDecision {
   readonly decisionId: InitiativeRunDecisionId;
   readonly kind: InitiativeRunDecisionKind;
   readonly source: InitiativeRunDecisionSource;
+  readonly header: string;
   readonly question: string;
   readonly options: ReadonlyArray<InitiativeRunOption>;
   readonly choice: string | null;
@@ -486,43 +492,67 @@ export const reviewCovers = (
     }
   >,
   decisions: ReadonlyArray<ReviewedDecision>,
-) =>
-  hashOf([
+) => {
+  // An agent can still change its own. What the user answers changes none of these.
+  const factsOf = (decision: ReviewedDecision) => [
+    decision.decisionId,
+    decision.question,
+    decision.options,
+    decision.choice,
+    decision.reason,
+    decision.evidence,
+    decision.confidence,
+    decision.undoable,
+  ];
+  const byOthers = decisions.filter(({ source }) => source !== "reviewer");
+  const permissions = byOthers.filter(isPermission);
+  return hashOf([
     prs
       // One that was merged or closed since keeps its place: that is no new work to check.
       .filter(({ state }) => state === "held")
       .map(({ host, repository, number, headSha }) => [host, repository, number, headSha])
       .toSorted(byText),
-    decisions
-      .filter((decision) => isAnswerable(decision) && decision.source !== "reviewer")
-      // An agent can still change its own decision. What the user answers changes none of these.
-      .map((decision) => [
-        decision.decisionId,
-        decision.question,
-        decision.options,
-        decision.choice,
-        decision.reason,
-        decision.evidence,
-        decision.confidence,
-        decision.undoable,
-      ])
-      .toSorted(byText),
+    byOthers.filter(isAnswerable).map(factsOf).toSorted(byText),
+    // The value is stored, so a run without any keeps the one it has.
+    ...(permissions.length === 0
+      ? []
+      : [permissions.map((item) => [item.header, ...factsOf(item)]).toSorted(byText)]),
   ]);
+};
 
-/** What the user answers. Another value means that it, or its rework, has changed since. */
+/** What the user answers or allows. Another value means that it, or its rework, has changed since. */
 export const decisionVersion = ({
   round,
   kind,
+  header,
   question,
   choice,
+  reason,
+  evidence,
+  confidence,
+  options,
   undoable,
   changedTo,
   reworkState,
-}: Pick<ReviewedDecision, "kind" | "question" | "choice" | "undoable"> & {
+}: Omit<ReviewedDecision, "decisionId" | "source"> & {
   readonly round: number;
   readonly changedTo: string | null;
   readonly reworkState: InitiativeRunReworkState | null;
-}) => hashOf([round, kind, question, choice, undoable, changedTo, reworkState]);
+}) =>
+  hashOf([
+    round,
+    kind,
+    header,
+    question,
+    choice,
+    reason,
+    evidence,
+    confidence,
+    options,
+    undoable,
+    changedTo,
+    reworkState,
+  ]);
 
 export const keepAllChoices = (
   run: { readonly state: InitiativeRunState; readonly round: number },
@@ -569,17 +599,34 @@ export const interviewFingerprint = (
     ]),
   ]);
 
+/** An action in an interview, with what tells it from what is left for the user. */
+type AskedDecision = AnsweredDecision & Pick<ReviewedDecision, "header" | "choice">;
+
+/** Whether an action came or changed in this round, or was allowed in it and nobody was told yet. */
+export const hasNewPermission = (decisions: ReadonlyArray<AskedDecision>, round: number) =>
+  decisions.some((decision) => decision.round === round && isPermission(decision));
+
 /**
- * Whether the interview needs the independent check: always the first one, and a later one when
- * reworked or new pull requests could come out of it. Whoever starts that check goes by this and
- * `isReviewed`, or an interview could wait for one that never comes.
+ * Whether the interview needs the independent check. One that runs is waited for, as it can correct
+ * the only new action and still find more. Whoever starts checks must go by this and `isReviewed`,
+ * or an interview could wait for one that never comes.
  */
 export const isReviewNeeded = (
-  state: InitiativeRunState,
-  decisions: ReadonlyArray<AnsweredDecision>,
+  {
+    state,
+    round,
+    reviewState,
+  }: {
+    readonly state: InitiativeRunState;
+    readonly round: number;
+    readonly reviewState: InitiativeRunReviewState | null;
+  },
+  decisions: ReadonlyArray<AskedDecision>,
   prs: ReadonlyArray<HeldPullRequest>,
 ) =>
   state === "ended" ||
+  reviewState === "running" ||
+  hasNewPermission(decisions, round) ||
   decisions.some(({ reworkState }) => reworkState === "ready") ||
   releaseOf(
     prs,
@@ -602,7 +649,11 @@ export const isInterviewReady = (
     waiting.length === 0 ||
     decisions.some(
       (decision) =>
-        isAnswerable(decision) && decision.round === round && decision.reworkState !== "waiting",
+        decision.round === round &&
+        (isAnswerable(decision)
+          ? decision.reworkState !== "waiting"
+          : // Only an action can be allowed, and finishing tells the coordinator of it.
+            decision.answer === "keep"),
     ) ||
     releaseOf(prs, waiting, 0).some(({ pullRequest }) => !isClosed(pullRequest))
   );
@@ -631,7 +682,7 @@ export const finishBlocker = ({
     readonly reviewState: InitiativeRunReviewState | null;
     readonly reviewCovers: string | null;
   };
-  readonly decisions: ReadonlyArray<AnsweredDecision>;
+  readonly decisions: ReadonlyArray<AskedDecision>;
   readonly pullRequests: ReadonlyArray<HeldPullRequest>;
   /** `reviewCovers` of what there is now. */
   readonly covers: string;
@@ -659,7 +710,7 @@ export const finishBlocker = ({
       ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
       : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`;
   }
-  if (isReviewed(run, covers) || !isReviewNeeded(run.state, decisions, pullRequests)) return null;
+  if (isReviewed(run, covers) || !isReviewNeeded(run, decisions, pullRequests)) return null;
   return run.reviewState === "running"
     ? "The check of the pull requests is still running. Try again when it is done."
     : "The pull requests haven't been checked as they are now. Try again when that is done.";

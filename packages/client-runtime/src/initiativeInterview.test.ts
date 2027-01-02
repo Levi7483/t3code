@@ -16,6 +16,7 @@ import {
   interviewStepOf,
   interviewSteps,
   nextUnanswered,
+  permissionGroups,
   questionPositions,
   pullRequestKey,
   pullRequestStanding,
@@ -109,22 +110,41 @@ const interview = (
   pullRequests,
   approvedTasks: [],
 });
+/** An action an agent prepared and wasn't allowed to do. */
+const permission = (id: string, fields: Parameters<typeof decision>[1] = {}) =>
+  decision(id, { kind: "left-for-you", awaitsPermission: true, ...fields });
+
 const ids = (decisions: ReadonlyArray<InitiativeRunDecision>) => decisions.map(({ id }) => id);
 const numbers = (prs: ReadonlyArray<InitiativeRunPullRequest>) => prs.map(({ number }) => number);
 
 describe("the order of an interview", () => {
   it("starts with what is hardest to undo and least certain", () => {
-    const { important } = interviewSections(
+    const ready = { reworkState: "ready" } as const;
+    const { needed, optional } = interviewSections(
       interview([
-        decision("sure"),
-        decision("second", { confidence: "medium", createdAt: "2026-03-17T20:00:00.000Z" }),
-        decision("first", { confidence: "medium" }),
-        decision("unsure", { confidence: "low" }),
+        decision("sure", ready),
+        decision("second", {
+          ...ready,
+          confidence: "medium",
+          createdAt: "2026-03-17T20:00:00.000Z",
+        }),
+        decision("first", { ...ready, confidence: "medium" }),
+        decision("unsure", { ...ready, confidence: "low" }),
         decision("hard", { undoable: false }),
         decision("unknown", { undoable: null, confidence: null }),
+        decision("small and sure", { important: false }),
+        decision("small and less sure", { important: false, confidence: "medium" }),
+        decision("important", {}),
+        decision("important and unsure", { confidence: "low" }),
       ]),
     );
-    expect(ids(important)).toEqual(["unknown", "hard", "unsure", "first", "second", "sure"]);
+    expect(ids(needed)).toEqual(["unknown", "hard", "unsure", "first", "second", "sure"]);
+    expect(ids(optional)).toEqual([
+      "important and unsure",
+      "important",
+      "small and less sure",
+      "small and sure",
+    ]);
   });
 
   it("numbers only what needs an answer, and an answer moves no number", () => {
@@ -139,14 +159,14 @@ describe("the order of an interview", () => {
     ];
     const places = questionPositions(interview(asked), false);
     // A small choice is the user's as well when it is hard to undo.
-    const order = ["open question", "small and hard", "small and unknown", "hard", "easy"];
+    const order = ["open question", "small and hard", "small and unknown", "hard"];
     expect([...places]).toEqual(
-      order.map((id, index) => [id, { position: index + 1, total: 5, isAbout: false }]),
+      order.map((id, index) => [id, { position: index + 1, total: 4, isAbout: false }]),
     );
     expect(ids(finishPreview(interview(asked)).unanswered)).toEqual(order);
     const answered = asked.map((entry) => ({ ...entry, answer: "keep" as const }));
     expect(questionPositions(interview(answered), false)).toEqual(places);
-    expect(ids(interviewSections(interview(asked)).small)).toEqual(["small"]);
+    expect(ids(interviewSections(interview(asked)).optional)).toEqual(["easy", "small"]);
   });
 
   it("puts each item in one place", () => {
@@ -162,6 +182,10 @@ describe("the order of an interview", () => {
           decision("changed", { answer: "change", reworkState: "waiting" }),
           decision("kept", { answer: "keep" }),
           decision("yours", { kind: "left-for-you", important: false }),
+          permission("prepared", { round: 2 }),
+          permission("allowed", { round: 2, answer: "keep" }),
+          permission("prepared earlier"),
+          permission("allowed earlier", { answer: "keep" }),
         ],
         [],
         2,
@@ -170,10 +194,11 @@ describe("the order of an interview", () => {
     expect(Object.fromEntries(Object.entries(shown).map(([name, of]) => [name, ids(of)]))).toEqual({
       problems: ["problem"],
       fundamental: ["open question"],
-      important: ["important", "small, reworked"],
-      small: ["small"],
+      needed: ["small, reworked"],
+      optional: ["important", "small"],
       waiting: ["changed"],
-      settled: ["seen problem", "kept"],
+      settled: ["seen problem", "kept", "allowed earlier"],
+      permissions: ["prepared", "allowed", "prepared earlier"],
       leftForYou: ["yours"],
     });
   });
@@ -219,14 +244,18 @@ it("previews what finishing releases", () => {
         decision("kept", { round: 2, answer: "keep", on: [1] }),
         decision("changed", { round: 2, answer: "change", on: [2] }),
         decision("small", { round: 2, important: false, on: [1] }),
-        decision("open", { round: 2, on: [1] }),
+        decision("open", { round: 2, undoable: false, on: [1] }),
+        permission("allowed", { round: 2, answer: "keep", on: [1] }),
+        permission("not allowed", { round: 2, on: [1] }),
         decision("waiting", { answer: "change", reworkState: "waiting", on: [3] }),
       ],
       [1, 2, 3].map((number) => pullRequest(number)).concat(pullRequest(4, { state: "released" })),
       2,
     ),
   );
-  expect(preview).toMatchObject({ required: 3, canAnswer: true });
+  expect(preview).toMatchObject({ required: 1, canAnswer: true });
+  expect(ids(preview.allowed)).toEqual(["allowed"]);
+  expect(ids(preview.notAllowed)).toEqual(["not allowed"]);
   expect(ids(preview.unanswered)).toEqual(["open"]);
   expect(ids(preview.changed)).toEqual(["changed"]);
   expect(numbers(preview.released)).toEqual([1]);
@@ -273,9 +302,9 @@ it("holds what is stacked on a picked pull request", () => {
 it("goes from one missing answer to the next, and back to the first", () => {
   const page = interview(
     [
-      decision("first", {}),
-      decision("second", { answer: "keep" }),
-      decision("third", {}),
+      decision("first", { undoable: false }),
+      decision("second", { undoable: false, answer: "keep" }),
+      decision("third", { undoable: false }),
       decision("small", { important: false }),
     ],
     [],
@@ -296,10 +325,10 @@ it("goes from one missing answer to the next, and back to the first", () => {
 it("goes through the questions one at a time, and from an answer to the next open one", () => {
   const page = interview(
     [
-      decision("skipped", {}),
-      decision("answered", { answer: "keep" }),
-      decision("open", {}),
-      decision("last", { answer: "keep" }),
+      decision("skipped", { undoable: false }),
+      decision("answered", { undoable: false, answer: "keep" }),
+      decision("open", { undoable: false }),
+      decision("last", { undoable: false, answer: "keep" }),
       decision("small", { important: false }),
       decision("failed", { kind: "problem" }),
     ],
@@ -332,6 +361,45 @@ it("can be finished once nothing waits for rework any more", () => {
   };
   expect(onlyWaits("waiting")).toBe(true);
   expect(onlyWaits("kept")).toBe(false);
+});
+
+it("can be finished during rework to send an action the user allowed", () => {
+  const onlyWaits = (fields: Parameters<typeof permission>[1]) => {
+    const rework = decision("a", { reworkState: "waiting", on: [1] });
+    const { run, ...rest } = interview([rework, permission("b", fields)], [pullRequest(1)], 2);
+    return finishPreview({ run: { ...run, state: "rework" }, ...rest }).onlyWaits;
+  };
+  expect(onlyWaits({})).toBe(true);
+  // An earlier Finish sent it.
+  expect(onlyWaits({ answer: "keep" })).toBe(true);
+  expect(onlyWaits({ round: 2, answer: "keep" })).toBe(false);
+});
+
+it("leaves choices that can be undone to the user, and never counts an action", () => {
+  const unsure = decision("unsure", { confidence: "low" });
+  const page = interview([unsure, permission("prepared")]);
+  const preview = finishPreview(page);
+  expect(preview).toMatchObject({ required: 0, unanswered: [], changed: [] });
+  // It can still be kept or changed, which an action can't.
+  expect(ids(preview.toAnswer)).toEqual(["unsure"]);
+  expect(questionPositions(page, false).size).toBe(0);
+  expect(interviewSteps(page)).toEqual([]);
+});
+
+it("groups actions by name in the order of the first, and leaves the others alone", () => {
+  const groups = permissionGroups([
+    permission("link", { header: "Skills" }),
+    permission("alone"),
+    permission("hook", { header: "Git hooks" }),
+    permission("edit", { header: "Skills" }),
+    permission("also alone"),
+  ]);
+  expect(groups.map(({ name, permissions }) => [name, ids(permissions)])).toEqual([
+    ["Skills", ["link", "edit"]],
+    [null, ["alone"]],
+    ["Git hooks", ["hook"]],
+    [null, ["also alone"]],
+  ]);
 });
 
 it.each([

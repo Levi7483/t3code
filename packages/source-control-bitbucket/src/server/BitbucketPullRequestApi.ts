@@ -54,6 +54,7 @@ import {
   type ProviderCheckRerun,
   type ProviderListCursor,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class BitbucketPullRequestReadError extends Schema.TaggedError<BitbucketPullRequestReadError>()(
   "BitbucketPullRequestReadError",
@@ -1070,7 +1071,7 @@ export const make = Effect.gen(function* () {
               url: `${pullRequest}/merge`,
               body: JSON.stringify({ merge_strategy: mergeStrategy(input.mergeMethod) }),
             })
-            .pipe(reply);
+            .pipe(WriteGate.gated, reply);
         }
         return bitbucket.request({ method: "POST", url: `${pullRequest}/decline` }).pipe(reply);
       });

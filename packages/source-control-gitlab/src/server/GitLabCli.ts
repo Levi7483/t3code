@@ -30,6 +30,7 @@ import {
   withSourceProjectPath,
 } from "./gitLabMergeRequests.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import { DRAFT_TITLE } from "../shared/definition.ts";
 
@@ -695,6 +696,7 @@ export const make = Effect.gen(function* () {
         ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
       })
       .pipe(
+        WriteGate.byProcess,
         Effect.mapError((cause) => {
           const error = mapError(cause);
           return endpointOnly && error._tag === "GitLabCliRateLimitError"

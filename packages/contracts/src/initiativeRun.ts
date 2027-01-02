@@ -17,8 +17,9 @@ export const INITIATIVE_RUN_QUESTION_MAX_CHARS = 1_000;
 /** Of an option's label, and of its description. */
 export const INITIATIVE_RUN_OPTION_MAX_CHARS = 300;
 export const INITIATIVE_RUN_OPTIONS_MAX = 10;
-/** Of a choice, of its reason, and of its evidence. */
+/** Of a choice, of its reason, of what can't be undone, and of its evidence. */
 export const INITIATIVE_RUN_TEXT_MAX_CHARS = 2_000;
+export const INITIATIVE_RUN_GROUP_MAX_CHARS = 300;
 export const INITIATIVE_RUN_DECISIONS_MAX = 500;
 
 /** Chosen by the client that opens the run, so a repeated click opens one. */
@@ -110,8 +111,13 @@ export const InitiativeRunDecision = Schema.Struct({
   /** The interview it belongs to. */
   round: Schema.Int,
   kind: ForwardCompatibleNullable(InitiativeRunDecisionKind),
-  /** False for a small choice, which is listed apart if it is easy to undo. */
+  /** False for a small choice. It only sorts: whether an answer is needed doesn't depend on it. */
   important: Schema.Boolean,
+  /**
+   * An agent prepared this step and wasn't allowed to do it. The user may allow it, by keeping it.
+   * Its `choice` is what is prepared, and its `header` the group of actions it belongs to, if any.
+   */
+  awaitsPermission: Schema.optionalKey(Schema.Boolean),
   source: ForwardCompatibleNullable(InitiativeRunDecisionSource),
   threadId: Schema.NullOr(ThreadId),
   /** Null when none were named; empty when it was said to concern none. */
@@ -161,13 +167,56 @@ export const isOneWayDoor = ({
   undoable,
 }: Pick<InitiativeRunDecision, "kind" | "undoable">) => kind === "decision" && undoable !== true;
 
+/** The saved `header` of a permission that is in no group. */
+export const NO_PERMISSION_GROUP = " ";
+
+/**
+ * Whether a saved item is a step that awaits the user's permission. It has no kind of its own, so
+ * that older clients and servers show it as left for the user. Its header tells it from what an
+ * older server saved as left for the user, which has none. Clients go by `awaitsPermission`.
+ */
+export const isPermission = ({
+  kind,
+  undoable,
+  choice,
+  header,
+}: Pick<InitiativeRunDecision, "kind" | "undoable" | "choice" | "header">) =>
+  kind === "left-for-you" &&
+  undoable === true &&
+  choice !== null &&
+  choice.trim() !== "" &&
+  header !== "";
+
+const CONSEQUENCE_START = "Can't be undone later: ";
+
+/** What can't be undone later is saved as the first paragraph of a one-way door's reason. */
+export const splitConsequence = (
+  reason: string | null,
+): { readonly consequence: string | null; readonly reason: string | null } => {
+  const [first = "", ...rest] = (reason ?? "").split("\n\n");
+  const consequence = first.startsWith(CONSEQUENCE_START)
+    ? first.slice(CONSEQUENCE_START.length).trim()
+    : "";
+  return consequence === ""
+    ? { consequence: null, reason }
+    : { consequence, reason: rest.length === 0 ? null : rest.join("\n\n") };
+};
+
+/** The reason to save with this consequence, or with none, in place of an earlier one. */
+export const withConsequence = (consequence: string | null, reason: string | null) => {
+  const { reason: own } = splitConsequence(reason);
+  if (consequence === null) return own;
+  const first = `${CONSEQUENCE_START}${consequence.trim().replace(/\s+/g, " ")}`;
+  return own === null ? first : `${first}\n\n${own}`;
+};
+
 /** Whether its interview can't be finished without an answer, also after one was given. */
 export const isAnswerRequired = (
-  decision: Pick<InitiativeRunDecision, "kind" | "important" | "undoable" | "reworkState">,
+  decision: Pick<InitiativeRunDecision, "kind" | "undoable" | "reworkState">,
 ) =>
-  isAnswerable(decision) &&
-  // An agent can call a choice small, but not one that is the user's, nor the rework of one.
-  (decision.important || isOneWayDoor(decision) || decision.reworkState === "ready");
+  decision.kind === "fundamental" ||
+  isOneWayDoor(decision) ||
+  (isAnswerable(decision) && decision.reworkState === "ready");
 
 export const InitiativeRunPullRequest = Schema.Struct({
   ...PullRequestKey.fields,
@@ -417,6 +466,8 @@ export const InitiativeHeldPullRequestResult = Schema.NullOr(
               kind: InitiativeRunDecision.fields.kind,
               question: InitiativeRunDecision.fields.question,
               choice: InitiativeRunDecision.fields.choice,
+              /** Starts with what can't be undone later. Older servers don't say. */
+              reason: Schema.optionalKey(InitiativeRunDecision.fields.reason),
               undoable: InitiativeRunDecision.fields.undoable,
               changedTo: InitiativeRunDecision.fields.changedTo,
               reworkState: InitiativeRunDecision.fields.reworkState,

@@ -7,6 +7,7 @@ import { afterEach, assert, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as AzureDevOpsCli from "./AzureDevOpsCli.ts";
 import * as AzureDevOpsPullRequestCli from "./AzureDevOpsPullRequestCli.ts";
@@ -648,6 +649,34 @@ layer("AzureDevOpsPullRequestCli.layer", (it) => {
               },
             ]
           : [{ completionOptions }, "auto-complete"],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { action: "merge", mergeMethod: "rebase" },
+    { action: "enable-auto-merge", mergeMethod: "rebase" },
+    { action: "merge", mergeMethod: "squash" },
+  ] as const)("marks only what writes for $action by $mergeMethod", (input) =>
+    Effect.gen(function* () {
+      const marked: string[] = [];
+      mockedExecute.mockImplementation(({ args }) =>
+        Effect.gen(function* () {
+          const { at } = yield* WriteGate.WriteGate;
+          const isWrite = args.includes("update") || args.includes("PATCH");
+          expect(at).toBe(isWrite ? "request" : null);
+          if (isWrite) marked.push(args.includes("PATCH") ? "invoke" : "update");
+          return output(json(pullRequestRow));
+        }),
+      );
+      const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
+      yield* cli.runPullRequestAction({ cwd: "/w", number: 42, ...input });
+      expect(marked).toEqual(
+        input.mergeMethod === "squash"
+          ? ["update"]
+          : input.action === "merge"
+            ? ["invoke"]
+            : ["invoke", "update"],
       );
     }),
   );

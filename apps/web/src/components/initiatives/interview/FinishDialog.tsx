@@ -11,7 +11,7 @@ import type {
   InitiativeRunDecisionId,
 } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { textDirection } from "~/textDirection";
 import { Button } from "../../ui/button";
@@ -119,7 +119,8 @@ function FinishForm({
     }
     setPutsBack(null);
   }
-  const { changed, released, kept, unanswered, unpicked, toAnswer } = finishPreview(interview);
+  const { changed, released, kept, unanswered, unpicked, toAnswer, allowed, notAllowed } =
+    finishPreview(interview);
   const toReady = released.filter((pr) => !isReadyAlready(pr));
   const drafts = kept.filter((pr) => !isReadyAlready(pr));
   const hasUnsaved = useHasUnsavedAnswer(toAnswer);
@@ -192,6 +193,11 @@ function FinishForm({
             all={pullRequests}
             label={<T>These are already marked ready:</T>}
           />
+          <Actions
+            label={<T>You allowed these, so the coordinator is told to do them:</T>}
+            shown={allowed}
+          />
+          <Actions label={<T>Not allowed, so these stay undone:</T>} shown={notAllowed} />
         </div>
       </DialogPanel>
       {/* Outside of what scrolls, so that a refusal is seen. */}
@@ -255,6 +261,29 @@ function FinishForm({
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+function Actions({
+  label,
+  shown,
+}: {
+  readonly label: ReactNode;
+  readonly shown: ReadonlyArray<InitiativeRunDecision>;
+}) {
+  const labelId = useId();
+  return shown.length === 0 ? null : (
+    <div role="group" aria-labelledby={labelId}>
+      <Fact label={<span id={labelId}>{label}</span>}>
+        <ul className="list-disc ps-5">
+          {shown.map(({ id, question }) => (
+            <li key={id} className="wrap-anywhere" dir={textDirection(question)}>
+              {question}
+            </li>
+          ))}
+        </ul>
+      </Fact>
+    </div>
   );
 }
 

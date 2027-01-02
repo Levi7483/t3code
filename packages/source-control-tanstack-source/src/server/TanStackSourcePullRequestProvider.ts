@@ -14,6 +14,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Cache from "effect/Cache";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
@@ -380,7 +381,7 @@ export const make = Effect.gen(function* () {
       method: "PUT",
       path: `${path}/merge`,
       body: { merge_method: input.mergeMethod === "squash" ? "squash" : "merge", sha },
-    });
+    }).pipe(WriteGate.gated);
   });
 
   const provider: PullRequestProviderApi = {
@@ -851,7 +852,7 @@ export const make = Effect.gen(function* () {
             method: "PUT",
             path: `${path}/auto-merge`,
             body: { merge_method: input.mergeMethod === "squash" ? "squash" : "merge" },
-          });
+          }).pipe(WriteGate.gated);
           return;
         case "disable-auto-merge":
           yield* send(input.action, input, { method: "DELETE", path: `${path}/auto-merge` });

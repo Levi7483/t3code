@@ -142,17 +142,29 @@ To change this during a run, turn autonomous mode off, then on again with the ot
 - When an agent asks something, T3 Code tells it to decide by itself and saves the question for you. A question that may be about a password or key waits for you, and so does the next one after an agent has asked many in a row.
 - A task that doesn't clearly belong to the goal waits for your approval, and the rest goes on.
 - A task that needs the work of another one starts on that task's branch, and its pull request is stacked on top.
-- Agents are told to prepare steps such as releases, changes to real data and messages to other people, and to leave the step itself to you.
+- Agents are told to prepare steps that can't be undone, such as releases, migrating real data and messages to other people, and to leave the step itself to you.
+- A step that can be undone but that an agent isn't allowed to take, such as editing a skill outside its worktree, is prepared too. You find it under **Actions awaiting permission** in the interview.
 
 The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, when a question comes up that most of the remaining work depends on, or when you archive the initiative. T3 Code notifies you when it ends by itself. You can turn it off at any time. Workers that are running then finish, and no new task starts. If you press Stop on the coordinator instead, the run waits until you write to it or continue the queue.
 
 ### Go through the decisions
 
-When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
+When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. Answer each decision that is hard to undo: approve what the agent chose or say what you want instead. Then select **Finish…** and confirm with **Finish interview**.
 
-Select **Keep all** to keep every unanswered two-way choice, including small ones. Your existing answers stay as they are. One-way doors and rework still need individual review. You can edit any answer before you confirm **Finish**. Keep all leaves pull requests in draft.
+Select **Keep all** to keep every unanswered two-way choice. Your existing answers stay as they are. One-way doors and rework still need individual review, and it allows no action. You can edit any answer before you confirm **Finish**. Keep all leaves pull requests in draft.
 
-Each decision that needs your answer shows its number and the total. **One-way door** marks one that is hard to undo later, so keeping it is your approval. Those come first. **Two-way door** marks one you can still change later at little cost. If an agent didn't say which it is, it counts as a one-way door. A one-way door always needs your answer, also when the agent called it a small choice. If you mark a pull request ready or merge it yourself before that, T3 Code lists the one-way doors it rests on, and going on approves them. A one-way door that comes up after you finished the interview doesn't hold back a pull request that was already marked ready.
+Each decision that needs your answer shows its number and the total. **One-way door** marks one that is hard to undo later, so keeping it is your approval. Its card says first what can't be undone. If an agent didn't say whether it can be undone, it counts as a one-way door. Questions that stopped the run and finished rework need your answer too.
+
+**Two-way door** marks a decision you can still change later at little cost. Those are under **Optional decisions**. You can keep or change them until you finish, or skip them. T3 Code never counts a skipped one as approved.
+
+**Actions awaiting permission** lists steps that agents prepared and weren't allowed to take, such as installing a skill on this computer. Each shows what is prepared and why.
+
+- Select **Allow** for a step you want done. Steps that serve one purpose can be in a named group, which you can allow together with **Allow all**.
+- Select **Take back** to change your mind before you finish.
+- When you finish, the coordinator is told to do exactly the steps you allowed. The others stay undone, and you can finish without allowing any.
+- T3 Code refuses to list a step here when the agent says it can't be undone or can't tell. That is a one-way door with its own answer.
+
+If you mark a pull request ready or merge it yourself before you finish, T3 Code lists the one-way doors it rests on, and going on approves them. If a new one-way door affects a pull request after you finish, T3 Code returns it and the pull requests stacked on it to draft and turns off auto-merge. Answer the question and choose **Finish interview** again to release them. T3 Code can't undo a merge that the host already has by then.
 
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
@@ -160,7 +172,7 @@ Each decision that needs your answer shows its number and the total. **One-way d
 
 Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
-To see one question at a time instead of one long page, turn on **Show interview questions one at a time** under **Settings → Appearance**. Saving an answer then takes you to the next question without one, and you can skip a question and return to it. **Overview** has the goal and any problems. **Summary** has your answers, the small choices, what is left for you and the pull requests, and is where you finish. An open explanation follows you: it closes when the next question has none. You can switch at any time without losing answers or your place.
+To see one question at a time instead of one long page, turn on **Show interview questions one at a time** under **Settings → Appearance**. Saving an answer then takes you to the next question without one, and you can skip a question and return to it. **Overview** has the goal and any problems. **Summary** has your answers, the optional decisions, the actions awaiting permission, what is left for you and the pull requests, and is where you finish. An open explanation follows you: it closes when the next question has none. You can switch at any time without losing answers or your place.
 
 After you finish, T3 Code checks the pull requests once more, which can take a while with many of them. You can leave the page. Nothing is settled or marked ready until that check is over. If an agent added something in the meantime, the interview opens again with your answers and the reason.
 
@@ -168,7 +180,7 @@ You can stop halfway and come back; saved answers stay. If a decision was answer
 
 ### What T3 Code can't stop
 
-What agents leave to you, and which decisions they save, are instructions and not a lock.
+What agents leave to you, which decisions they save and whether they call a step reversible are instructions and not a lock. The independent check looks for steps that were wrongly called reversible, but it can miss one.
 
 T3 Code refuses when an agent uses its tools to merge a run's pull request, turn on auto-merge or mark it ready. An agent with full access can still do these things in a terminal, for example with `gh` or `git push`. If T3 Code notices, it ends the run and shows you what happened. To rule it out, protect your default branch on your Git host so that changes need your approval.
 

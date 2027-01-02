@@ -1,4 +1,5 @@
 import { ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isAnswerable } from "@t3tools/contracts/initiativeRun";
 import { OrchestrationV2ConversationMessageJson as Message } from "@t3tools/contracts/orchestrationV2";
 import { resolveTextGenerationSelectionEnabled } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -297,7 +298,8 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
   const runs = yield* InitiativeRunStore.InitiativeRunStore;
   const crypto = yield* Digest.Digest;
   const lock = yield* KeyedLock.make<string>();
-  const identify = Effect.fn("InitiativeMergeService.identify")(function* (thread: ThreadId) {
+  /** None once the initiative is paused or archived. */
+  const ownerOf = Effect.fnUntraced(function* (thread: ThreadId) {
     const [owner] = yield* sql<{ project: string; cwd: string; created: string }>`
  SELECT t.project_id project,p.workspace_root cwd,t.created_at created FROM initiatives i
  JOIN orchestration_v2_projection_threads t ON t.thread_id=i.coordinator_thread_id
@@ -305,6 +307,10 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
  WHERE t.thread_id=${thread} AND t.archived_at IS NULL AND t.deleted_at IS NULL
  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND i.archive_started_at IS NULL AND i.paused_at IS NULL
  AND json_extract(t.payload_json,'$.lineage.parentThreadId') IS NULL AND json_extract(t.payload_json,'$.linkOrigin') IS NULL`;
+    return owner;
+  });
+  const identify = Effect.fn("InitiativeMergeService.identify")(function* (thread: ThreadId) {
+    const owner = yield* ownerOf(thread);
     if (!owner) return yield* Effect.fail(coordinator);
     const origin = yield* origins.keyOf(owner.cwd);
     if (!origin || !/^github\.com\/[\w.-]+\/[\w.-]+$/.test(origin))
@@ -337,6 +343,12 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         decisions.some(
           (d) =>
             (needsAnswer(d, run.round) ||
+              // The interview can be finished without this answer. Until then, no agent merges over it.
+              (run.state !== "finished" &&
+                d.important &&
+                isAnswerable(d) &&
+                d.round === run.round &&
+                d.answer === null) ||
               d.reworkState === "waiting" ||
               d.reworkState === "ready") &&
             pullRequestsTouched(d, recorded).some((r) => isSamePullRequest(r, item)),
@@ -653,43 +665,45 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
             last.checks !== checks
           )
             return false;
-          const active = yield* identify(thread);
-          if (
-            active.origin !== origin ||
-            active.project !== project ||
-            (row.model && (yield* encode(yield* selection)) !== row.model)
-          )
-            return false;
-          const current = (yield* blockers(thread))(item);
-          if (current.reason || !Equal.equals(current.parents, policy(item).parents)) return false;
-          return yield* sql.withTransaction(
-            Effect.gen(function* () {
-              const when = yield* Clock.currentTimeMillis;
-              if (when < h.time || when - h.time > 86400000 || !h.runId) return false;
-              // Messages are immutable events. A new user event can edit or withdraw this grant.
-              const [current] = yield* sql<{
-                status: string;
-              }>`SELECT status FROM orchestration_v2_projection_runs
+          // These ask Git and the stored secrets, so they can't wait for the claim's transaction.
+          return (
+            (yield* identify(thread)).origin === origin &&
+            (!row.model || (yield* encode(yield* selection)) === row.model)
+          );
+        },
+        Effect.orElseSucceed(() => false),
+        Effect.tap((isReady) =>
+          Effect.sync(() => {
+            stopped = !isReady;
+          }),
+        ),
+      );
+      // Runs in the transaction of the last comparison, so nothing can come between.
+      const claim = Effect.gen(function* () {
+        const when = yield* Clock.currentTimeMillis;
+        if (when < h.time || when - h.time > 86400000 || !h.runId) return false;
+        // Messages are immutable events. A new user event can edit or withdraw this grant.
+        const [current] = yield* sql<{
+          status: string;
+        }>`SELECT status FROM orchestration_v2_projection_runs
                 WHERE thread_id=${thread} AND run_id=${h.runId}
                 AND EXISTS (SELECT 1 FROM orchestration_events WHERE sequence=${h.original})
                 AND NOT EXISTS (SELECT 1 FROM orchestration_events WHERE aggregate_kind='thread'
                   AND stream_id=${thread} AND event_type='message.updated' AND sequence>${h.sequence}
                   AND application_event_version=2 AND json_extract(payload_json,'$.role')='user')`;
-              if (!eligibleRun(current?.status)) return false;
-              const claim =
-                yield* sql`UPDATE OR IGNORE initiative_merge_instructions SET state='claimed',updated=${when} WHERE thread=${thread} AND message=${message} AND number=${number} AND state='bound' AND checked=${h.checked} AND head=${row.head} RETURNING number`;
-              return claim.length === 1;
-            }),
-          );
-        },
-        Effect.tap((won) =>
-          Effect.sync(() => {
-            claimed ||= won;
-          }),
-        ),
+        if (!eligibleRun(current?.status)) return false;
+        const active = yield* ownerOf(thread);
+        if (active?.project !== project || active.cwd !== cwd) return false;
+        const { reason, parents } = (yield* blockers(thread))(item);
+        if (reason || !Equal.equals(parents, policy(item).parents)) return false;
+        const won =
+          yield* sql`UPDATE OR IGNORE initiative_merge_instructions SET state='claimed',updated=${when} WHERE thread=${thread} AND message=${message} AND number=${number} AND state='bound' AND checked=${h.checked} AND head=${row.head} RETURNING number`;
+        return won.length === 1;
+      }).pipe(
         Effect.orElseSucceed(() => false),
         Effect.tap((won) =>
           Effect.sync(() => {
+            claimed = won;
             stopped = !won;
           }),
         ),
@@ -698,6 +712,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         .runAction(action, caller, {
           expectedBaseBranch: row.target,
           beforeSend,
+          claim,
           onRefusal: (reason) => {
             refusal = reason;
           },

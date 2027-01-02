@@ -14,6 +14,7 @@ import {
   isAnswerable,
   isFinishing,
   isOneWayDoor,
+  isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -47,6 +48,7 @@ import {
   finishBlocker,
   interviewFingerprint,
   keepAllChoices,
+  hasNewPermission,
   isBlocking,
   isReviewed,
   lowestFirst,
@@ -56,6 +58,7 @@ import {
   settleAnswer,
 } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
+import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 import { hasLiveWorker } from "./taskPlans.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
@@ -143,7 +146,7 @@ const keptKey = ({
 }: Pick<InitiativeRunStore.StoredDecision, "decisionId" | "round" | "reworkState">) =>
   reworkState === "kept" ? `kept:${round}:${decisionId}` : null;
 
-/** What the coordinator is told about the answers that the user changed. */
+/** What the coordinator is told about the answers that the user changed, and what they allowed. */
 export const answersText = (
   changed: ReadonlyArray<
     Pick<
@@ -154,14 +157,21 @@ export const answersText = (
       readonly pullRequests?: ReadonlyArray<Pick<Row, "number">>;
     }
   >,
+  allowed: ReadonlyArray<
+    Pick<InitiativeRunStore.StoredDecision, "decisionId" | "question" | "choice">
+  >,
   isRunOn = false,
 ) =>
   [
     // The user can have turned it on again before this was sent.
     ...(isRunOn ? [] : ["The autonomous run has ended, so the usual rules apply again."]),
-    changed.length === 1
-      ? "The user went through the decisions of your autonomous run and changed one:"
-      : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
+    ...(changed.length === 0
+      ? []
+      : [
+          changed.length === 1
+            ? "The user went through the decisions of your autonomous run and changed one:"
+            : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
+        ]),
     ...changed.map((decision) =>
       [
         `- Decision ${decision.decisionId}: ${decision.question}`,
@@ -177,7 +187,27 @@ export const answersText = (
       ].join("\n"),
     ),
     ...(changed.some(({ reworkState }) => reworkState === "waiting") ? [REWORK_RULES] : []),
+    ...(allowed.length === 0
+      ? []
+      : [
+          allowed.length === 1
+            ? "In the interview the user allowed one action that was prepared:"
+            : `In the interview the user allowed ${allowed.length} actions that were prepared:`,
+          ...allowed.map(
+            ({ decisionId, question, choice }) =>
+              `- Action ${decisionId}: ${question}\n  Prepared: ${choice}`,
+          ),
+          `The user approved ${allowed.length === 1 ? "this" : "these"}, so have it done now. Do exactly ${allowed.length === 1 ? "this" : "these"}, and nothing more. A prepared action that no such message names is still not allowed.`,
+        ]),
   ].join("\n");
+
+const counted = (count: number, name: string) => `${count} ${name}${count === 1 ? "" : "s"}`;
+/** The line that the user sees of it in the thread. */
+const answersSummary = (changed: number, allowed: number) =>
+  `You ${[
+    ...(changed === 0 ? [] : [`changed ${counted(changed, "decision")}`]),
+    ...(allowed === 0 ? [] : [`allowed ${counted(allowed, "action")}`]),
+  ].join(" and ")} of the autonomous run`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -186,6 +216,7 @@ const make = Effect.gen(function* () {
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
   const watch = yield* InitiativeRunWatch.InitiativeRunWatch;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -296,30 +327,44 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
           ),
         );
-        yield* runs.updatePullRequest(row, outcome);
+        // A one-way door may have come up meanwhile. None of this is about a held one.
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const now = (yield* runs.pullRequests(runId)).find(
+              (saved) => RunPullRequestPolicy.nameOf(saved) === RunPullRequestPolicy.nameOf(row),
+            );
+            if (now?.state !== "released" || now.releasedAt !== row.releasedAt) return;
+            yield* runs.updatePullRequest(row, outcome);
+          }),
+        );
       }
     },
     Effect.ignoreCause({ log: true }),
   );
 
-  /** Tells the coordinator once what each finished interview changed. */
+  /** Tells the coordinator once what each finished interview changed and allowed. */
   const tellAnswers = Effect.fn("InitiativeInterviewService.tellAnswers")(
     function* (runId: InitiativeRunId) {
       const [run] = yield* sql<{ readonly round: number }>`
         SELECT round FROM initiative_runs WHERE run_id = ${runId}
       `.pipe(NodeSqliteClient.readOnly);
       if (run === undefined) return;
-      const changed = Map.groupBy(
+      const isAllowed = (decision: InitiativeRunStore.StoredDecision) =>
+        decision.answer === "keep" && isPermission(decision);
+      const toTell = Map.groupBy(
         (yield* runs.decisions(runId)).filter(
-          ({ round, answer, changedTo }) =>
-            round < run.round && answer === "change" && changedTo !== null,
+          (decision) =>
+            decision.round < run.round &&
+            (isAllowed(decision) || (decision.answer === "change" && decision.changedTo !== null)),
         ),
         ({ round }) => round,
       );
       let waits = false;
-      for (const [round, decisions] of changed) {
+      for (const [round, decisions] of toTell) {
         const key = `answers:${round}`;
         if (told.has(`${runId} ${key}`)) continue;
+        const allowed = decisions.filter(isAllowed);
+        const changed = decisions.filter((decision) => !isAllowed(decision));
         const threadId = decisions[0]!.coordinatorThreadId;
         const current = yield* runs.current(threadId);
         const facts =
@@ -329,7 +374,7 @@ const make = Effect.gen(function* () {
           key,
           threadId,
           text: answersText(
-            decisions.map((decision) => ({
+            changed.map((decision) => ({
               ...decision,
               pullRequests: lowestFirst(
                 facts.find(({ decisionId }) => decisionId === decision.decisionId)?.pullRequests ??
@@ -339,12 +384,10 @@ const make = Effect.gen(function* () {
                   state !== "before" && seenState !== "merged" && seenState !== "closed",
               ),
             })),
+            allowed,
             current?.state === "first-questions" || current?.state === "running",
           ),
-          summary:
-            decisions.length === 1
-              ? "You changed 1 decision of the autonomous run"
-              : `You changed ${decisions.length} decisions of the autonomous run`,
+          summary: answersSummary(changed.length, allowed.length),
         });
         if (outcome === "later") waits = true;
         else told.add(`${runId} ${key}`);
@@ -438,7 +481,10 @@ const make = Effect.gen(function* () {
     for (const { pullRequest, marksReady } of released) {
       yield* runs.updatePullRequest(pullRequest, {
         state: "released",
-        ...(marksReady ? {} : { readyAt: at }),
+        // A click that the host may never have got says nothing of the head.
+        ...(marksReady || (pullRequest.seenState === "open" && pullRequest.seenDraft !== false)
+          ? {}
+          : { readyAt: at }),
       });
     }
     return run.reviewCovers === reviewCovers(facts.pullRequests, facts.decisions)
@@ -446,12 +492,15 @@ const make = Effect.gen(function* () {
       : {};
   });
 
-  /** Whether nothing is left to decide or to rework, nor held for either. */
+  /** Whether nothing is left to decide, allow, tell or rework, nor held for any of it. */
   const isOver = Effect.fnUntraced(function* (run: StoredRun, round: number) {
     const facts = yield* readInterviewFacts(sql, runs, run);
     return (
       !facts.pullRequests.some(({ state }) => state === "held") &&
-      !facts.decisions.some((decision) => isBlocking(decision, round))
+      !facts.decisions.some((decision) => isBlocking(decision, round)) &&
+      !hasNewPermission(facts.decisions, round) &&
+      // What it still finds needs an open interview.
+      run.reviewState !== "running"
     );
   });
 
@@ -578,6 +627,46 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /** Allows a prepared action, or takes that back. The coordinator is told at Finish, and only then. */
+  const answerPermission = Effect.fnUntraced(function* (
+    run: StoredRun,
+    permission: InitiativeRunStore.StoredDecision,
+    input: InitiativeRunAnswerInput,
+  ) {
+    if (input.answer === "change") {
+      return yield* refuse("invalid", "This action can only be allowed or not.");
+    }
+    if (permission.answer === "keep" && permission.round !== run.round) {
+      return yield* refuse("wrong-status", "You allowed this in an interview that is finished.");
+    }
+    if (input.round !== permission.round) {
+      return yield* refuse("changed", "You are asked about this again. Look at it first.");
+    }
+    if (input.answer === "keep") {
+      if (input.version === undefined) {
+        return yield* refuse(
+          "invalid",
+          "Only an up-to-date app can allow this. Update or reload the app.",
+        );
+      }
+      if (input.choice !== permission.choice || input.version !== decisionVersion(permission)) {
+        return yield* refuse("changed", "The agent changed this action. Look at it again.");
+      }
+    }
+    if (input.answer === permission.answer) return { answeredAt: input.answeredAt };
+    if (input.answeredAt !== permission.answeredAt) {
+      return yield* refuse("changed", "You answered this somewhere else since. Look at it first.");
+    }
+    const answeredAt = yield* answerTime(permission.answeredAt);
+    yield* runs.updateDecision(run.runId, permission.decisionId, {
+      // One that an earlier interview left open is allowed in this one.
+      round: run.round,
+      answer: input.answer,
+      answeredAt,
+    });
+    return { answeredAt };
+  });
+
   const answer: InitiativeInterviewService["Service"]["answer"] = Effect.fn(
     "InitiativeInterviewService.answer",
   )(function* (input) {
@@ -589,7 +678,7 @@ const make = Effect.gen(function* () {
     if (input.pick !== undefined && text === null) {
       return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
     }
-    return yield* sql.withTransaction(
+    return yield* policy.answering(
       Effect.gen(function* () {
         const run = yield* readRun(input);
         if (run.state !== "ended" && run.state !== "rework") {
@@ -602,6 +691,7 @@ const make = Effect.gen(function* () {
         if (decision === undefined) {
           return yield* refuse("not-found", "This decision is no longer in the interview.");
         }
+        if (isPermission(decision)) return yield* answerPermission(run, decision, input);
         if (!isAnswerable(decision)) {
           return yield* refuse("invalid", "This item doesn't need an answer.");
         }
@@ -826,6 +916,7 @@ const make = Effect.gen(function* () {
     "InitiativeInterviewService.retryReady",
   )(function* ({ host, repository, number, headSha, ...input }) {
     const { runId } = yield* readRun(input);
+    yield* policy.syncHolds;
     yield* sql.withTransaction(
       Effect.gen(function* () {
         const row = (yield* runs.pullRequests(runId)).find(
@@ -907,12 +998,14 @@ const make = Effect.gen(function* () {
       UNION
       SELECT d.run_id, 'answers:' || d.round
       FROM initiative_run_decisions d JOIN initiative_runs r ON r.run_id = d.run_id
-      WHERE d.answer = 'change' AND d.changed_to IS NOT NULL AND d.round < r.round
+      WHERE d.round < r.round AND ((d.answer = 'change' AND d.changed_to IS NOT NULL)
+        OR (d.answer = 'keep' AND d.kind = 'left-for-you'))
       UNION
       SELECT run_id, 'kept:' || round || ':' || decision_id
       FROM initiative_run_decisions WHERE rework_state = 'kept'
     `.pipe(NodeSqliteClient.readOnly);
     const due = open.flatMap(({ id, key }) => (told.has(`${id} ${key}`) ? [] : [id]));
+    if (due.length > 0) yield* policy.syncHolds;
     for (const id of new Set(due)) yield* carryOut(InitiativeRunId.make(id));
   }).pipe(Effect.ignoreCause({ log: true }));
 
