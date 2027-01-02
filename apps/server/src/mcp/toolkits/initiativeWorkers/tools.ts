@@ -43,7 +43,7 @@ const RetrySetupTool = Tool.make("initiative_worker_retry_setup", {
 
 const storage = {
   failure: OrchestratorMcpFailure,
-  failureMode: "return",
+  failureMode: "return" as const,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
@@ -61,7 +61,7 @@ const storage = {
     branch: Schema.optionalKey(Schema.String),
     folders: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
-} as const;
+};
 
 const Preview = Tool.make("initiative_worker_storage", {
   ...storage,

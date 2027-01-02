@@ -24,6 +24,7 @@ import {
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { usageLimitNoticeResetAt } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -142,6 +143,7 @@ const WORKTREE_BYTES_ENTRY_LIMIT = 2_000_000;
 const REBUILDABLE_MIN_BYTES = 50 * 1024 * 1024;
 // https://bford.info/cachedir/: how Cargo, uv and others mark a folder they can fill again.
 const CACHE_TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
+const encodePreview = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const possibleEvidence =
   /transcript|recording|audit|evidence|screenshot|proof|^\.t3$|^\.env|\.(?:webm|mov|mp4|mkv|avi|jsonl|ndjson|sqlite|log|wav|m4a|mp3|gif|png|jpe?g)$/i;
 const CACHE_TAG_MAX_BYTES = 4096n;
@@ -612,7 +614,7 @@ const make = Effect.gen(function* () {
               ...empty,
               version: [
                 String(Option.getOrNull(stat.ino)),
-                Option.getOrNull(stat.mtime),
+                Option.getOrNull(stat.mtime)?.getTime(),
                 String(stat.size),
               ],
             }
@@ -655,10 +657,12 @@ const make = Effect.gen(function* () {
               bytes: null,
               reason: "Possible transcript, recording or audit evidence in generated files.",
             };
-          if (preview)
-            preview.update(
-              JSON.stringify([result.target, "version" in result ? result.version : null]),
-            );
+          if (preview) {
+            preview.update(result.target).update("\0");
+            if ("version" in result && Array.isArray(result.version))
+              preview.update(result.version.join(":"));
+            preview.update("\0");
+          }
           if (inspectRepositories && isNestedRepository(result.target, result.names)) {
             const names = yield* Effect.filter(result.names, (name) =>
               folders === undefined && name.toLowerCase() === ".git"
@@ -1828,6 +1832,9 @@ const make = Effect.gen(function* () {
       readActiveSessions,
     };
   };
+  const removalContext = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  >();
   const workerStorage: StorageCleanup["Service"]["workerStorage"] = Effect.fn(
     "StorageCleanup.workerStorage",
   )(
@@ -1952,7 +1959,7 @@ const make = Effect.gen(function* () {
         if (!folders.length && (yield* extraFiles))
           return kept("Ignored or untracked files may contain local work or evidence.");
         const hash = NodeCrypto.createHash("sha256").update(
-          JSON.stringify([
+          yield* encodePreview([
             worker,
             coordinator,
             root,
@@ -1961,7 +1968,7 @@ const make = Effect.gen(function* () {
             thread.updatedAt,
             rules,
             folders,
-          ]),
+          ]).pipe(Effect.orDie),
         );
         const { bytes, reason } = yield* measureWorktreeBounded(
           root,
@@ -1986,6 +1993,10 @@ const make = Effect.gen(function* () {
         if (approved === undefined) return { ...result, status: "preview" as const };
         if (approved.preview !== preview) return kept("Preview changed. Inspect again.", bytes);
         const latest = yield* projections.getThreadShell(worker);
+        const currentRules = resolveWorktreeCleanup(
+          yield* settingsService.getSettings,
+          initial.projectId,
+        );
         if (
           !latest ||
           !Equal.equals(latest.updatedAt, thread.updatedAt) ||
@@ -1994,10 +2005,11 @@ const make = Effect.gen(function* () {
           latest.settledAt === null ||
           pendingSettleScripts.has(worker) ||
           (yield* hasTerminal([root])) ||
-          JSON.stringify(rules) !==
-            JSON.stringify(
-              resolveWorktreeCleanup(yield* settingsService.getSettings, initial.projectId),
-            ) ||
+          Object.keys(rules).some(
+            (key) =>
+              currentRules[key as keyof WorktreeCleanupRules] !==
+              rules[key as keyof WorktreeCleanupRules],
+          ) ||
           !(yield* approved.recheck)
         )
           return kept("Worker activity or permission changed.");
@@ -2043,8 +2055,11 @@ const make = Effect.gen(function* () {
       }),
     ),
     (effect, worker, coordinator) =>
-      Effect.tap(effect, (result) =>
-        Effect.logInfo("Worker storage", { worker, coordinator, ...result }),
+      effect.pipe(
+        Effect.provide(removalContext),
+        Effect.tap((result) =>
+          Effect.logInfo("Worker storage", { worker, coordinator, ...result }),
+        ),
       ),
   );
 

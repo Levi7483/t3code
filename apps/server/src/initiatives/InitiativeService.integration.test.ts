@@ -1101,6 +1101,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
 
 /** Some of an initiative's tools, called over HTTP with each thread's own credential. */
 const serveMemoryTools = Effect.gen(function* () {
+  const removals: ThreadId[] = [];
   const registryContext = yield* Layer.build(
     Layer.merge(McpSessionRegistry.layer, McpProviderSessions.layer),
   );
@@ -1115,21 +1116,29 @@ const serveMemoryTools = Effect.gen(function* () {
           InitiativeWorkerHandlers.layer,
         ).pipe(
           Layer.provide(
-            Layer.mock(StorageCleanup.StorageCleanup)({
-              workerStorage: (_worker, _coordinator, approval) =>
-                Effect.gen(function* () {
-                  const allowed = approval && (yield* approval.recheck);
-                  return {
-                    status: allowed ? ("removed" as const) : ("preview" as const),
-                    action: "generated" as const,
-                    bytes: 123,
-                    preview: "0".repeat(64),
-                    reason: "Reinstall packages.",
-                    branch: "fixture",
-                    folders: ["node_modules"],
-                  };
-                }),
-            }),
+            Layer.succeed(
+              StorageCleanup.StorageCleanup,
+              StorageCleanup.StorageCleanup.of({
+                runNow: Effect.die("Unexpected sweep"),
+                latestReport: Effect.succeed(null),
+                reports: Stream.empty,
+                drain: Effect.void,
+                workerStorage: (worker, _coordinator, approval) =>
+                  Effect.gen(function* () {
+                    const allowed = approval && (yield* approval.recheck);
+                    if (allowed) removals.push(worker);
+                    return {
+                      status: allowed ? ("removed" as const) : ("preview" as const),
+                      action: "generated" as const,
+                      bytes: 123,
+                      preview: "0".repeat(64),
+                      reason: "Reinstall packages.",
+                      branch: "fixture",
+                      folders: ["node_modules"],
+                    };
+                  }),
+              }),
+            ),
           ),
         ),
       ),
@@ -1196,6 +1205,7 @@ const serveMemoryTools = Effect.gen(function* () {
     return {
       call,
       sessions,
+      removals,
       request,
       tools: Effect.map(request("tools/list", {}), (body) =>
         body.result?.tools?.map(({ name }) => name),
@@ -2039,6 +2049,7 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
         expect((yield* accept(second.requestState!)).result?.structuredContent).toMatchObject({
           status: "kept",
         });
+        expect(coordinator.removals).toEqual([release.worker.turn.threadId]);
         yield* (yield* agentOf(cleanup.worker)).write({ text: "Only for Cleanup" });
         expect((yield* t3.details(cleanup.id)).memory.trimEnd()).toBe("Only for Cleanup");
         expect(yield* releaseView).toEqual(before);

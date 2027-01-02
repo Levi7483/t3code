@@ -2,6 +2,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as WorkerSetupRetry from "../../../initiatives/WorkerSetupRetry.ts";
@@ -31,6 +32,7 @@ const failureOf = (error: WorkerSetupRetry.WorkerSetupRetryError) =>
     Effect.fail(toFailure(error)),
   );
 
+const quote = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 const storageOwner = Effect.fn("mcp.storageOwner")(function* (worker: ThreadId) {
   const { store, id, role } = yield* callingInitiative;
   const membership = yield* store.membershipOf(worker).pipe(Effect.mapError(toFailure));
@@ -104,14 +106,19 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
       const candidate = yield* cleanup.workerStorage(worker, id);
       if (candidate.status !== "preview") return { worker, ...candidate };
       if (candidate.preview !== preview) return refuse("Preview changed. Inspect again.");
+      const requestedReason = yield* quote(reason).pipe(Effect.orDie);
+      const branch = yield* quote(candidate.branch ?? "").pipe(Effect.orDie);
+      const folders = yield* Effect.forEach(candidate.folders ?? [], (folder) =>
+        quote(folder).pipe(Effect.orDie),
+      );
       const answer = yield* McpClientInput.askApproval({
         key: "worker-cleanup",
-        state: `worker-cleanup ${preview} ${JSON.stringify(reason)}`,
+        state: `worker-cleanup ${preview} ${requestedReason}`,
         message: [
-          `Remove ${candidate.action === "worktree" ? "the checkout" : "generated folders"} for worker ${worker} on ${JSON.stringify(candidate.branch)}? Estimated ${candidate.bytes} bytes.`,
+          `Remove ${candidate.action === "worktree" ? "the checkout" : "generated folders"} for worker ${worker} on ${branch}? Estimated ${candidate.bytes} bytes.`,
           candidate.reason,
-          JSON.stringify(candidate.folders),
-          `Coordinator's reason: ${JSON.stringify(reason)}`,
+          folders.join(", "),
+          `Coordinator's reason: ${requestedReason}`,
           `Decline to keep everything. Preview ${preview}.`,
         ].join("\n"),
       });
