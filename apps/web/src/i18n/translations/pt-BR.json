@@ -13314,19 +13314,10 @@
   "6cbe479a48398706": "Por tipo de trabalho",
   "e12ad37e5c06bf85": "Por tarefa e thread de trabalho",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": ["Mais ", ["count"], " thread de trabalho"], "other": ["Mais ", ["count"], " threads de trabalho"] }]],
+  "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["Em ", ["unclearHelperTurns"], " turno, os ajudantes podem ter usado mais do que o mostrado."], "other": ["Em ", ["unclearHelperTurns"], " turnos, os ajudantes podem ter usado mais do que o mostrado."] }]],
   "6c9aa89730dc32f3": "Por modelo",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " turno ainda está em execução. Ele é somado quando termina."], "other": [["runningTurns"], " turnos ainda estão em execução. Eles são somados quando terminam."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " turno terminou sem a contagem de tokens do provedor."], "other": [["silentTurns"], " turnos terminaram sem a contagem de tokens do provedor."] }]],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["Em ", ["unclearHelperTurns"], " turno, nem toda a parte dos ajudantes é conhecida. Ela está nos totais, mas os ajudantes podem ter usado mais do que o mostrado."],
-        "other": ["Em ", ["unclearHelperTurns"], " turnos, nem toda a parte dos ajudantes é conhecida. Ela está nos totais, mas os ajudantes podem ter usado mais do que o mostrado."]
-      }
-    ]
-  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " turno foi interrompido, então alguns de seus tokens podem faltar."], "other": [["partialTurns"], " turnos foram interrompidos, então alguns de seus tokens podem faltar."] }]],
   "9d6e9685dc42273c": "Nenhum token usado ainda.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],
@@ -13628,9 +13619,6 @@
   "26ea1bc60a71e117": "Aguardando você",
   "fa6b64117bdf982d": "habilidades de ensino",
   "ccc1542348625015": "iniciativa tarefas a aprovar ocultar mostrar acima da caixa de mensagem coordenador",
-  "85a653dee0f330f0": "O que falta nesses números",
-  "27c4f70f545ebedd": "“Entrada sem divisão” é a entrada para a qual o provedor ou uma versão antiga do T3 Code não informou quanto estava em cache.",
-  "23649b7a472efb02": "Pequenas solicitações feitas fora de um chat não são medidas, como dar nome a uma thread ou as verificações automáticas de aprovação do Codex.",
   "eb3f488489cb0020": "Memória da iniciativa",
   "c00a0c730a6daf22": "Descarta suas edições e mostra o texto novo.",
   "7afd277e1bf8eac2": "Instruções da iniciativa",

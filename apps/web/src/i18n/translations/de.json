@@ -13610,19 +13610,10 @@
   "6cbe479a48398706": "Nach Art der Arbeit",
   "e12ad37e5c06bf85": "Nach Aufgabe und Worker",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " weiterer Worker"], "other": [["count"], " weitere Worker"] }]],
+  "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["In ", ["unclearHelperTurns"], " Durchlauf haben Helfer vielleicht mehr verbraucht als angezeigt."], "other": ["In ", ["unclearHelperTurns"], " Durchläufen haben Helfer vielleicht mehr verbraucht als angezeigt."] }]],
   "6c9aa89730dc32f3": "Nach Modell",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " Durchlauf läuft noch. Er wird hinzugefügt, sobald er endet."], "other": [["runningTurns"], " Durchläufe laufen noch. Sie werden hinzugefügt, sobald sie enden."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " Durchlauf endete ohne Token-Angabe des Anbieters."], "other": [["silentTurns"], " Durchläufe endeten ohne Token-Angabe des Anbieters."] }]],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["In ", ["unclearHelperTurns"], " Durchlauf ist der Anteil der Helfer nicht ganz bekannt. Er steckt in den Summen, aber die Helfer haben vielleicht mehr verbraucht als angezeigt."],
-        "other": ["In ", ["unclearHelperTurns"], " Durchläufen ist der Anteil der Helfer nicht ganz bekannt. Er steckt in den Summen, aber die Helfer haben vielleicht mehr verbraucht als angezeigt."]
-      }
-    ]
-  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " Durchlauf wurde abgebrochen, daher fehlen vielleicht einige seiner Tokens."], "other": [["partialTurns"], " Durchläufe wurden abgebrochen, daher fehlen vielleicht einige ihrer Tokens."] }]],
   "9d6e9685dc42273c": "Noch keine Tokens verbraucht.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " Tokens"],
@@ -13916,9 +13907,6 @@
   "26ea1bc60a71e117": "Wartet auf dich",
   "fa6b64117bdf982d": "Lernskills",
   "ccc1542348625015": "Initiative Aufgaben genehmigen ausblenden anzeigen über dem Nachrichtenfeld Koordinator",
-  "85a653dee0f330f0": "Was in diesen Zahlen fehlt",
-  "27c4f70f545ebedd": "„Eingabe, nicht aufgeteilt“ ist Eingabe, bei der der Anbieter oder ein älteres T3 Code nicht angegeben hat, wie viel davon gecacht war.",
-  "23649b7a472efb02": "Kleine Anfragen außerhalb eines Chats werden nicht gemessen, etwa das Benennen eines Threads oder die automatischen Freigabeprüfungen von Codex.",
   "eb3f488489cb0020": "Gedächtnis der Initiative",
   "c00a0c730a6daf22": "Verwirft deine Änderungen und zeigt den neuen Text.",
   "7afd277e1bf8eac2": "Anweisungen der Initiative",

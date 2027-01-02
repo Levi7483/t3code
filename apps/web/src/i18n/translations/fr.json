@@ -13415,19 +13415,10 @@
   "6cbe479a48398706": "Par type de travail",
   "e12ad37e5c06bf85": "Par tâche et fil de travail",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " fil de travail de plus"], "other": [["count"], " fils de travail de plus"] }]],
+  "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["Dans ", ["unclearHelperTurns"], " tour, les assistants ont peut-être utilisé plus que ce qui est affiché."], "other": ["Dans ", ["unclearHelperTurns"], " tours, les assistants ont peut-être utilisé plus que ce qui est affiché."] }]],
   "6c9aa89730dc32f3": "Par modèle",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " tour est encore en cours. Il est ajouté une fois terminé."], "other": [["runningTurns"], " tours sont encore en cours. Ils sont ajoutés une fois terminés."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " tour s’est terminé sans que le fournisseur indique les tokens."], "other": [["silentTurns"], " tours se sont terminés sans que le fournisseur indique les tokens."] }]],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["Dans ", ["unclearHelperTurns"], " tour, la part des assistants n’est pas entièrement connue. Elle est comprise dans les totaux, mais les assistants ont peut-être utilisé plus que ce qui est affiché."],
-        "other": ["Dans ", ["unclearHelperTurns"], " tours, la part des assistants n’est pas entièrement connue. Elle est comprise dans les totaux, mais les assistants ont peut-être utilisé plus que ce qui est affiché."]
-      }
-    ]
-  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " tour a été interrompu, une partie de ses tokens peut donc manquer."], "other": [["partialTurns"], " tours ont été interrompus, une partie de leurs tokens peut donc manquer."] }]],
   "9d6e9685dc42273c": "Aucun token utilisé pour l’instant.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],
@@ -13729,9 +13720,6 @@
   "26ea1bc60a71e117": "En attente de votre part",
   "fa6b64117bdf982d": "compétences pédagogiques",
   "ccc1542348625015": "initiative tâches à approuver masquer afficher au-dessus de la zone de message coordinateur",
-  "85a653dee0f330f0": "Ce qui manque à ces chiffres",
-  "27c4f70f545ebedd": "« Entrée non répartie » désigne l’entrée pour laquelle le fournisseur ou une ancienne version de T3 Code n’a pas indiqué la part en cache.",
-  "23649b7a472efb02": "Les petites requêtes faites hors d’une discussion ne sont pas mesurées, comme le nommage d’un fil ou les contrôles d’approbation automatiques de Codex.",
   "eb3f488489cb0020": "Mémoire de l’initiative",
   "c00a0c730a6daf22": "Abandonne vos modifications et affiche le nouveau texte.",
   "7afd277e1bf8eac2": "Instructions de l’initiative",

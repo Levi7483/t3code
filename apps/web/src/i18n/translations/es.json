@@ -13362,19 +13362,10 @@
   "6cbe479a48398706": "Por tipo de trabajo",
   "e12ad37e5c06bf85": "Por tarea e hilo de trabajo",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " hilo de trabajo más"], "other": [["count"], " hilos de trabajo más"] }]],
+  "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["En ", ["unclearHelperTurns"], " turno, los ayudantes pueden haber usado más de lo que se muestra."], "other": ["En ", ["unclearHelperTurns"], " turnos, los ayudantes pueden haber usado más de lo que se muestra."] }]],
   "6c9aa89730dc32f3": "Por modelo",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " turno sigue en curso. Se añade cuando termina."], "other": [["runningTurns"], " turnos siguen en curso. Se añaden cuando terminan."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " turno terminó sin que el proveedor indicara los tokens."], "other": [["silentTurns"], " turnos terminaron sin que el proveedor indicara los tokens."] }]],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["En ", ["unclearHelperTurns"], " turno no se conoce toda la parte de los ayudantes. Está en los totales, pero los ayudantes pueden haber usado más de lo que se muestra."],
-        "other": ["En ", ["unclearHelperTurns"], " turnos no se conoce toda la parte de los ayudantes. Está en los totales, pero los ayudantes pueden haber usado más de lo que se muestra."]
-      }
-    ]
-  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " turno se interrumpió, así que pueden faltar algunos de sus tokens."], "other": [["partialTurns"], " turnos se interrumpieron, así que pueden faltar algunos de sus tokens."] }]],
   "9d6e9685dc42273c": "Aún no se han usado tokens.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],
@@ -13676,9 +13667,6 @@
   "26ea1bc60a71e117": "Te esperan a ti",
   "fa6b64117bdf982d": "habilidades de enseñanza",
   "ccc1542348625015": "iniciativa tareas por aprobar ocultar mostrar encima del cuadro de mensaje coordinador",
-  "85a653dee0f330f0": "Lo que falta en estas cifras",
-  "27c4f70f545ebedd": "«Entrada sin desglosar» es la entrada de la que el proveedor o una versión anterior de T3 Code no indicó cuánta estaba en caché.",
-  "23649b7a472efb02": "No se miden las solicitudes pequeñas hechas fuera de un chat, como poner nombre a un hilo o las comprobaciones automáticas de aprobación de Codex.",
   "eb3f488489cb0020": "Memoria de la iniciativa",
   "c00a0c730a6daf22": "Descarta tus cambios y muestra el texto nuevo.",
   "7afd277e1bf8eac2": "Instrucciones de la iniciativa",
