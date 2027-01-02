@@ -20,6 +20,8 @@ export interface RunEvidence {
   readonly source: "message" | "helper-result" | "continuation" | "record-decisions";
   /** The helpers whose results the message holds. */
   readonly helperIds: ReadonlyArray<ThreadId>;
+  /** The helpers the turn started. */
+  readonly startedIds: ReadonlyArray<ThreadId>;
   /** Whether files in the thread's folder changed during the turn. Null when nothing was saved. */
   readonly changedFiles: boolean | null;
 }
@@ -58,6 +60,8 @@ const TITLE_KINDS: ReadonlyArray<readonly [RegExp, InitiativeWorkPhase]> = [
   [/^(?:\w+: )?(?:plan|explore|scout)\b/iu, "planning"],
   [/^(?:research|compare|audit)\b/iu, "research"],
 ];
+/** A helper that works on what an earlier review found. */
+const FIX_TITLE = any("fix(?:es)?", "findings?", "round [1-9]\\d*");
 const BUILD_TITLE = any("implement(?:er|ation)?", "build(?:er)?", "owner");
 
 const REJECTED = any(
@@ -91,6 +95,7 @@ const finds = (text: string) =>
 /** Taking in the branch the work stands on, which is part of building. */
 const TAKE_IN = any(
   "merge conflicts?",
+  "merge (?:the )?(?:current |latest )?`?(?:origin/main|t3/)",
   "ready (?:below you|for your merge)",
   "merge (?:it|that(?: head)?|its \\w+ commit|this) (?:in|into|when|instead|at)",
   "your (?:place is|one merge)",
@@ -107,6 +112,8 @@ const RESUME = any(
   "resume",
   "keep going",
 );
+/** An order that only closes finished work, or a note that asks for none. */
+const CLOSING = any("marked ready and merged", "no reply needed", "please delete");
 const RESEARCH = any("read-only (?:\\w+ )?research", "don't implement", "do not implement");
 
 export function inferWorkKinds(
@@ -137,17 +144,26 @@ export function inferWorkKinds(
     if (isFirst && (/^fix\b/iu.test(titleOf(threadId)) || /\breproduce\b/iu.test(text)))
       return "fixing";
     const head = text.slice(0, 1_200);
-    if (finds(head) || FIX_ORDER.test(head)) return "fixing";
+    const started = run.startedIds.map(stageOf);
+    if (started.includes("planning")) return "planning";
+    if (!isFirst && changedFiles === false && started.includes("review")) {
+      // The check of a plan is part of planning.
+      if (before === "planning") return before;
+      return TAKE_IN.test(head) ? undefined : "review";
+    }
+    if (finds(head)) return "fixing";
+    // An order that also takes in another branch names two jobs.
+    if (FIX_ORDER.test(head)) return !isFirst && TAKE_IN.test(head) ? undefined : "fixing";
     if (isFirst) {
       if (changedFiles || BUILD_TITLE.test(titleOf(threadId))) return "implementation";
-      return changedFiles === false ? "planning" : undefined;
+      return changedFiles === false && /\bplan\b/iu.test(head) ? "planning" : undefined;
     }
-    // A message that leads to no change is a status, a merge or a cleanup, unless work went on.
     if (!changedFiles) {
       if (RESUME.test(head.slice(0, 200))) return before;
-      return changedFiles === false ? "other" : undefined;
+      return changedFiles === false && CLOSING.test(head) ? "other" : undefined;
     }
     if (REVIEW_REPORT.test(head)) return "fixing";
+    if (started.includes("review")) return undefined;
     if (RESUME.test(head.slice(0, 200)) && before !== undefined) {
       return before === "planning" ? "implementation" : before;
     }
@@ -176,10 +192,22 @@ export function inferWorkKinds(
       } else if (FIXED.test(head)) {
         return "fixing";
       } else if (BUILT.test(head) || run.helperIds.some((id) => BUILD_TITLE.test(titleOf(id)))) {
-        return "implementation";
+        // Work that is built and now under review is two kinds at once.
+        return run.startedIds.some((id) => stageOf(id) === "review") ? undefined : "implementation";
       } else if (run.helperIds.length === 0 && finds(head)) {
         return "fixing";
       }
+    }
+    if (
+      before === "implementation" &&
+      [...run.helperIds, ...run.startedIds].some((id) => FIX_TITLE.test(titleOf(id)))
+    ) {
+      return "fixing";
+    }
+    // A review in an earlier turn is over with its result, unless the thread is a reviewer's own.
+    if (before === "review" && stageOf(run.threadId) !== "review") return undefined;
+    if (before === "implementation" && run.startedIds.some((id) => stageOf(id) === "review")) {
+      return undefined;
     }
     return before === "planning" && run.changedFiles ? "implementation" : before;
   };

@@ -68,6 +68,8 @@ interface EvidenceRow {
   readonly notification: string | null;
   /** The helper threads whose results the message holds. */
   readonly helpers: string | null;
+  /** The helper threads that the run started. */
+  readonly started: string | null;
   readonly isResult: number | null;
   readonly changedFiles: number | null;
 }
@@ -132,6 +134,7 @@ const toEvidence = (row: EvidenceRow): RunEvidence => {
     text,
     source: sourceOf(),
     helperIds: Option.getOrElse(decodeThreadIds(row.helpers), () => []),
+    startedIds: Option.getOrElse(decodeThreadIds(row.started), () => []),
     changedFiles: row.changedFiles === null ? null : row.changedFiles === 1,
   };
 };
@@ -280,6 +283,12 @@ const make = Effect.gen(function* () {
                     JOIN orchestration_v2_projection_subagents s ON s.subagent_id = task.value
                     WHERE s.child_thread_id IS NOT NULL
                   ) AS helpers,
+                  (
+                    SELECT json_group_array(s.child_thread_id)
+                    FROM orchestration_v2_projection_subagents s
+                    WHERE s.thread_id = r.thread_id AND s.run_id = r.run_id
+                      AND s.child_thread_id IS NOT NULL
+                  ) AS started,
                   json_type(m.payload_json, '$.delegatedCompletion') = 'object' AS "isResult",
                   (
                     SELECT MAX(json_array_length(c.payload_json, '$.files') > 0)

@@ -821,8 +821,14 @@ it.effect("infers a missing kind from the conversation, and never replaces a rec
       yield* say("The branch is called spring.", { files: ["a.ts"] }); // 16: nothing says what for
       yield* say('Background command "vp test" completed', ended); // 32: nor what this went on with
       yield* say("Thanks.", { files: null }); // 64: nor whether it changed anything
-      const marked = yield* say("Fix the two bugs below.", { files: ["a.ts"] }); // 128: recorded as testing
-      const mixed = yield* say("Fix the last bug.", { files: ["a.ts"] }); // 256: recorded as two kinds
+      const asked = yield* say("The slot is free, go ahead."); // 128: started a reviewer
+      yield* kit.sql`
+        UPDATE orchestration_v2_projection_subagents
+        SET run_id = ${asked}, thread_id = ${builder.id}
+        WHERE child_thread_id = ${reviewer.id}
+      `;
+      const marked = yield* say("Fix the two bugs below.", { files: ["a.ts"] }); // 256: recorded as testing
+      const mixed = yield* say("Fix the last bug.", { files: ["a.ts"] }); // 512: recorded as two kinds
       for (const [run, kind] of [
         [marked, "testing"],
         [mixed, "fixing"],
@@ -842,8 +848,9 @@ it.effect("infers a missing kind from the conversation, and never replaces a rec
           inferred?.newInputTokens,
         ]),
       ).toEqual([
-        ["mixed", 256, undefined],
-        ["testing", 128, undefined],
+        ["mixed", 512, undefined],
+        ["testing", 256, undefined],
+        ["review", 128, 128],
         ["unattributed", 112, undefined],
         ["fixing", 12, 12],
         ["implementation", 3, 3],
@@ -855,9 +862,9 @@ it.effect("infers a missing kind from the conversation, and never replaces a rec
       expect(plain).toMatchObject(rest);
       expect(sum(kinds)).toEqual(plain.total);
       expect(plain.kinds).toEqual([
-        { kind: "mixed", total: amount(256, 0, 0) },
-        { kind: "testing", total: amount(128, 0, 0) },
-        { kind: "unattributed", total: amount(127, 0, 0) },
+        { kind: "mixed", total: amount(512, 0, 0) },
+        { kind: "testing", total: amount(256, 0, 0) },
+        { kind: "unattributed", total: amount(255, 0, 0) },
       ]);
       // A client that can't tell them apart gets no inferred kind.
       expect((yield* kit.read(initiativeId, false, false, true, true)).kinds).not.toContainEqual(
