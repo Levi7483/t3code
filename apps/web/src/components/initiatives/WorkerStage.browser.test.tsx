@@ -1,7 +1,9 @@
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeError } from "@t3tools/contracts/initiative";
 import type { InitiativeWorkerStage } from "@t3tools/contracts/initiativeWorkerStage";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -25,7 +27,8 @@ vi.mock(
   },
 );
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+const ago = (minutes: number) =>
+  DateTime.formatIso(DateTime.subtract(DateTime.nowUnsafe(), { minutes, seconds: 5 }));
 
 it("each working thread shows its own stage and time, and none once it ends or the read fails", async () => {
   const { initiative, coordinator, worker } = fakeInitiative("stages");
@@ -44,44 +47,46 @@ it("each working thread shows its own stage and time, and none once it ends or t
   using _server = serveInitiative(initiative, [coordinator, menu, search], {
     stages: () =>
       Stream.mapEffect(stages.subscribe(), (rows) =>
-        rows === null ? Effect.fail(new Error("Could not read")) : Effect.succeed(rows),
+        rows === null
+          ? Effect.fail(new InitiativeError({ reason: "failed", message: "Could not read" }))
+          : Effect.succeed(rows),
       ),
   });
   await page.viewport(1400, 900);
   await using _app = await openApp("/initiatives");
   await page.getByRole("main").getByText(initiative.name, { exact: true }).click();
-  const row = (title: string) =>
-    page.elementLocator(
-      [...document.querySelectorAll<HTMLElement>("[data-worker-row]")].find((element) =>
-        element.textContent?.includes(title),
-      )!,
+  // A row that changes group is another element, so look it up each time.
+  const row = (thread: typeof menu) =>
+    expect.poll(
+      () =>
+        [...document.querySelectorAll("[data-worker-row]")].find(({ textContent }) =>
+          textContent.includes(thread.title),
+        )?.textContent ?? "no row",
     );
   await vi.waitFor(() => expect(document.querySelectorAll("[data-worker-row]")).toHaveLength(2));
-  await expect.element(row(menu.title)).toMatchTextContent(/Planning\s*10m/);
-  await expect.element(row(search.title)).toMatchTextContent(/Implementing\s*25m/);
+  await row(menu).toMatch(/Planning\s*10m/);
+  await row(search).toMatch(/Implementing\s*25m/);
   // The stage's time is the only one that runs.
-  await expect.element(row(menu.title)).not.toMatchTextContent(/Working\s*\d/);
+  await row(menu).not.toMatch(/Working\s*\d/);
 
   report(menu, "testing", 0);
-  await expect.element(row(menu.title)).toMatchTextContent(/Testing\s*\d+s/);
-  await expect.element(row(search.title)).toMatchTextContent(/Implementing\s*25m/);
+  await row(menu).toMatch(/Testing\s*\d+s/);
+  await row(search).toMatch(/Implementing\s*25m/);
   report(search, "fixing", 37);
-  await expect.element(row(search.title)).toMatchTextContent(/Fixing issues\s*37m/);
+  await row(search).toMatch(/Fixing issues\s*37m/);
 
-  const queued = { ahead: 2, since: ago(3) };
+  const queued = { ahead: 2, since: Date.parse(ago(3)) };
   addThread({ ...menu, shell: { ...menu.shell, testQueue: queued } });
-  await expect
-    .element(row(menu.title))
-    .toMatchTextContent(/Testing\s*\d+s.*Waiting for tests to start, 2 ahead\./);
-  await expect.element(row(menu.title)).not.toMatchTextContent(/Tests queued/);
+  await row(menu).toMatch(/Testing\s*\d+s.*Waiting for tests to start, 2 ahead\./);
+  await row(menu).not.toMatch(/Tests queued/);
   addThread(menu);
-  await expect.element(row(menu.title)).not.toMatchTextContent(/Waiting for tests/);
+  await row(menu).not.toMatch(/Waiting for tests/);
 
   addThread({ ...menu, shell: { ...menu.shell, status: "completed", activeRunId: null } });
-  await expect.element(row(menu.title)).not.toMatchTextContent(/Testing/);
-  await expect.element(row(search.title)).toMatchTextContent(/Fixing issues\s*37m/);
+  await row(menu).not.toMatch(/Testing/);
+  await row(search).toMatch(/Fixing issues\s*37m/);
 
   stages.update(() => null);
-  await expect.element(row(search.title)).not.toMatchTextContent(/Fixing issues/);
-  await expect.element(row(search.title)).toMatchTextContent(/Working/);
+  await row(search).not.toMatch(/Fixing issues/);
+  await row(search).toMatch(/Working/);
 });

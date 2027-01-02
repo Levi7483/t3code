@@ -233,7 +233,7 @@ export function JumpHintBadge(props: { label: string }) {
 export const JUMP_HINT_SLOT_CLASS_NAME =
   "grid justify-items-end [&>*]:col-start-1 [&>*]:row-start-1 [&>:not([data-jump-hint])]:invisible";
 
-function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
+export function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
   const startedMs = props.startedAt !== null ? Date.parse(props.startedAt) : Number.NaN;
   if (Number.isNaN(startedMs)) return null;
   return <WorkingDurationLabel environmentId={props.environmentId} startedMs={startedMs} />;
@@ -907,13 +907,16 @@ export function ThreadTopStatusLabel(props: {
   topStatus: NonNullable<ReturnType<typeof resolveSidebarThreadStatus>["topStatus"]>;
   status: ThreadListStatus;
   thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime" | "testQueue">;
+  /** Leaves out the time and the test queue, where the row shows them with more detail. */
+  labelOnly?: boolean;
 }) {
-  const { topStatus, status, thread } = props;
-  if (status === "working" && thread.testQueue) {
+  const { topStatus, status, thread, labelOnly = false } = props;
+  if (!labelOnly && status === "working" && thread.testQueue) {
     return <TestQueueLabel environmentId={thread.environmentId} queue={thread.testQueue} />;
   }
-  const durationStart =
-    status === "preparing" || status === "working"
+  const durationStart = labelOnly
+    ? null
+    : status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)

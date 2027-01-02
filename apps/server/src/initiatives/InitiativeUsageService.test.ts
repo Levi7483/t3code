@@ -22,7 +22,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
-import { follow, type InitiativeRunKit, projectId, withRuns } from "../../testkit/InitiativeRunHarness.ts";
+import {
+  follow,
+  type InitiativeRunKit,
+  projectId,
+  withRuns,
+} from "../../testkit/InitiativeRunHarness.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
@@ -613,61 +618,66 @@ it.effect("an older review assignment identifies only its own run, even outside 
   ),
 );
 
-it.effect("a worker's stage runs from its first report until it reports another or its run ends", () =>
-  withUsage((kit) =>
-    Effect.gen(function* () {
-      const store = yield* InitiativeStore.InitiativeStore;
-      const { initiativeId } = yield* kit.createInitiative("release");
-      const other = yield* kit.createInitiative("other");
-      const builder = yield* kit.worker("builder", initiativeId);
-      const writer = yield* kit.worker("writer", initiativeId);
-      const stranger = yield* kit.worker("stranger", other.initiativeId);
-      const agentOf = yield* McpToolServer.serveTools(InitiativeToolkit, InitiativeHandlers.layer);
-      const says = (thread: OrchestrationV2AppThread, phase: string) =>
-        Effect.flatMap(agentOf(thread.id), (agent) => agent.call("initiative_phase", { phase }));
-      const now = Effect.map(DateTime.now, DateTime.formatIso);
+it.effect(
+  "a worker's stage runs from its first report until it reports another or its run ends",
+  () =>
+    withUsage((kit) =>
+      Effect.gen(function* () {
+        const store = yield* InitiativeStore.InitiativeStore;
+        const { initiativeId } = yield* kit.createInitiative("release");
+        const other = yield* kit.createInitiative("other");
+        const builder = yield* kit.worker("builder", initiativeId);
+        const writer = yield* kit.worker("writer", initiativeId);
+        const stranger = yield* kit.worker("stranger", other.initiativeId);
+        const agentOf = yield* McpToolServer.serveTools(
+          InitiativeToolkit,
+          InitiativeHandlers.layer,
+        );
+        const says = (thread: OrchestrationV2AppThread, phase: string) =>
+          Effect.flatMap(agentOf(thread.id), (agent) => agent.call("initiative_phase", { phase }));
+        const now = Effect.map(DateTime.now, DateTime.formatIso);
 
-      const build = yield* kit.run(builder);
-      const write = yield* kit.run(writer);
-      yield* kit.run(stranger);
-      const stages = yield* follow(store.workerStages(initiativeId));
-      expect(yield* stages.next).toEqual([]);
+        const build = yield* kit.run(builder);
+        const write = yield* kit.run(writer);
+        yield* kit.run(stranger);
+        const stages = yield* follow(store.workerStages(initiativeId));
+        expect(yield* stages.next).toEqual([]);
 
-      // Two reports in the same millisecond keep their order.
-      const start = yield* DateTime.now;
-      yield* says(builder, "planning");
-      expect(yield* stages.next).toEqual([
-        { runId: build, phase: "planning", startedAt: DateTime.formatIso(start) },
-      ]);
-      yield* says(builder, "testing");
-      const tested = {
-        runId: build,
-        phase: "testing",
-        startedAt: DateTime.formatIso(DateTime.add(start, { milliseconds: 1 })),
-      };
-      expect(yield* stages.next).toEqual([tested]);
+        // Two reports in the same millisecond keep their order.
+        const start = yield* DateTime.now;
+        yield* says(builder, "planning");
+        expect(yield* stages.next).toEqual([
+          { runId: build, phase: "planning", startedAt: DateTime.formatIso(start) },
+        ]);
+        yield* says(builder, "testing");
+        const tested = {
+          runId: build,
+          phase: "testing",
+          startedAt: DateTime.formatIso(DateTime.add(start, { milliseconds: 1 })),
+        };
+        expect(yield* stages.next).toEqual([tested]);
 
-      // Neither a repeat nor another initiative's worker changes anything.
-      yield* TestClock.adjust("5 minutes");
-      yield* says(builder, "testing");
-      yield* says(stranger, "research");
-      yield* says(writer, "research");
-      const wrote = { runId: write, phase: "research", startedAt: yield* now };
-      expect(yield* stages.next).toEqual([tested, wrote]);
+        // Neither a repeat nor another initiative's worker changes anything.
+        yield* TestClock.adjust("5 minutes");
+        yield* says(builder, "testing");
+        yield* says(stranger, "research");
+        yield* says(writer, "research");
+        const wrote = { runId: write, phase: "research", startedAt: yield* now };
+        expect(yield* stages.next).toEqual([tested, wrote]);
 
-      yield* TestClock.adjust("5 minutes");
-      yield* says(builder, "planning");
-      const again = { runId: build, phase: "planning", startedAt: yield* now };
-      expect(yield* stages.next).toEqual([wrote, again]);
-      expect(yield* stages.waiting).toBe(0);
+        yield* TestClock.adjust("5 minutes");
+        yield* says(builder, "planning");
+        const again = { runId: build, phase: "planning", startedAt: yield* now };
+        expect(yield* stages.next).toEqual([wrote, again]);
+        expect(yield* stages.waiting).toBe(0);
 
-      // Tokens still count both kinds of work.
-      yield* kit.turn(builder, build, { turnTokenUsage: own(10, 0, 1) });
-      expect((yield* kit.read(initiativeId)).kinds.map(({ kind }) => kind)).toEqual(["mixed"]);
+        // Tokens still count both kinds of work.
+        yield* kit.turn(builder, build, { turnTokenUsage: own(10, 0, 1) });
+        expect((yield* kit.read(initiativeId)).kinds.map(({ kind }) => kind)).toEqual(["mixed"]);
 
-      yield* kit.createRun(builder, "completed", { id: build });
-      const later = yield* follow(store.workerStages(initiativeId));
-      expect(yield* later.next).toEqual([wrote]);
-    }),
-  ),
+        yield* kit.createRun(builder, "completed", { id: build });
+        const later = yield* follow(store.workerStages(initiativeId));
+        expect(yield* later.next).toEqual([wrote]);
+      }),
+    ),
 );

@@ -81,8 +81,10 @@ it.each<
     "a run that ended with background work left",
     {
       ...parked,
-      pendingBackgroundTasks: [{ taskId: "task", kind: "command", awaited: true }],
-    } as Shell,
+      pendingBackgroundTasks: [
+        { taskId: "task", kind: "command", description: "Build", awaited: true },
+      ],
+    },
     [],
     reports("implementation", 2),
     null,
@@ -142,7 +144,7 @@ it.each<
   ],
   [
     "tests in the queue",
-    { ...working, testQueue: { ahead: 2, since: at(6) } } as Shell,
+    { ...working, testQueue: { ahead: 2, since: Date.parse(at(6)) } },
     [],
     reports("testing", 2),
     ["testing", 2],

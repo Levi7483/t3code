@@ -8,6 +8,7 @@ import type {
   groupInitiativeWorkers,
   InitiativeGroup,
 } from "@t3tools/client-runtime/initiative-overview";
+import type { InitiativeWorkerActivity } from "@t3tools/client-runtime/initiative-worker-stage";
 import { workerAsksHere } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -61,7 +62,11 @@ import {
   useInitiativeUsageSupported,
   useWaitingLinearSuggestions,
 } from "~/state/initiatives";
-import { initiativeWorkerGroupsAtom, useInitiativeTasksSupported } from "~/state/initiativeTasks";
+import {
+  initiativeWorkerActivitiesAtom,
+  initiativeWorkerGroupsAtom,
+  useInitiativeTasksSupported,
+} from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
@@ -115,6 +120,7 @@ import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
+import { WorkerStage } from "./WorkerStage";
 
 const TABS = [
   "threads",
@@ -401,6 +407,7 @@ function WorkerGroups({
   const m = useMessages();
   const navigate = useNavigate();
   const { environmentId } = threadRef;
+  const activities = useAtomValue(initiativeWorkerActivitiesAtom(threadKey(threadRef)));
   const waiting = useArrivalOrder(
     sortedGroups.find(({ group }) => group === "waiting")?.workers ?? [],
     ({ shell }) => shell.id,
@@ -442,6 +449,7 @@ function WorkerGroups({
               threadRef={threadRef}
               worker={worker}
               group={group}
+              activity={activities.get(worker.shell.id) ?? null}
               answered={request.answeredThreads.has(worker.shell.id)}
               asking={request.openId === worker.shell.id ? request.requests : null}
               asked={worker.shell.id === request.asked?.id}
@@ -481,6 +489,7 @@ function WorkerRow({
   threadRef: coordinatorRef,
   worker,
   group,
+  activity,
   asking,
   answered,
   asked,
@@ -492,6 +501,8 @@ function WorkerRow({
   readonly threadRef: ScopedThreadRef;
   readonly worker: Worker;
   readonly group: InitiativeGroup;
+  /** Null unless it is working. */
+  readonly activity: InitiativeWorkerActivity | null;
   /** What it asks, while its requests are open. */
   readonly answered: boolean;
   readonly asking: ReturnType<typeof useAskingRequests> | null;
@@ -576,12 +587,20 @@ function WorkerRow({
             </span>
             <span className="shrink-0 text-xs text-secondary-label tabular-nums">
               {topStatus ? (
-                <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
+                <ThreadTopStatusLabel
+                  topStatus={topStatus}
+                  status={status}
+                  thread={thread}
+                  labelOnly={activity !== null && activity.stage !== null}
+                />
               ) : (
                 <RelativeTime timestamp={activityAt} />
               )}
             </span>
           </span>
+          {activity === null ? null : (
+            <WorkerStage environmentId={environmentId} activity={activity} />
+          )}
           <span className="flex h-4 w-full min-w-0 items-center gap-1.5 text-xs text-secondary-label">
             <SidebarProviderStack thread={thread} providerEntryByInstanceId={providerEntries} />
             {pullRequest === undefined ? null : (
