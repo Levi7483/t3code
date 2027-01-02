@@ -1387,6 +1387,50 @@ it.effect("a check that corrects the only new action of the rework still goes on
   ),
 );
 
+it.effect.each([false, true])(
+  "a check whose thread was deleted is followed by another, corrected an action first: %s",
+  (corrected) =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* endedRun(kit, server);
+        const { decision } = yield* kit.decide(run.worker, {
+          kind: "permission",
+          question: "Sync the skill",
+          choice: "sync.sh",
+          undoable: true,
+        });
+        yield* kit.endTurn(run.worker);
+        yield* TestClock.adjust("2 minutes");
+        const first = (yield* run.review).threadId!;
+        if (corrected) {
+          yield* kit.runs.record({
+            threadId: first,
+            source: "agent",
+            id: decision.decisionId,
+            kind: "decision",
+            undoable: false,
+            consequence: "Others get it.",
+            confidence: "high",
+          });
+        }
+        yield* kit.orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("delete-check"),
+          threadId: first,
+        });
+        yield* TestClock.adjust("3 minutes");
+        const next = yield* run.review;
+        expect(next).toMatchObject({ state: "running", tries: 2 });
+        expect(next.threadId).not.toBe(first);
+        expect(kit.reviews).toHaveLength(2);
+        yield* kit.endTurn(next.threadId!);
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* run.review).toMatchObject({ state: "done" });
+      }),
+    ),
+);
+
 it.effect("the check is given up after three tries", () =>
   withRunService((kit) =>
     Effect.gen(function* () {
