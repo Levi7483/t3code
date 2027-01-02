@@ -1708,7 +1708,7 @@ it("a hold is refused once for a chosen task that was decided elsewhere, then ta
   ]);
 });
 
-it("a refused hold goes on without a task that leaves the list later, and asking for changes needs no refusal", async () => {
+it("a refused hold can go on without a task that leaves the list later, and asking for changes needs no refusal", async () => {
   const lists = holdLists();
   await using opened = await openPlan("leaving-later", "Tasks", {
     tasks: [plannedTask("csv", CSV, proposed), plannedTask("speed", SPEED, proposed)],
@@ -1723,6 +1723,9 @@ it("a refused hold goes on without a task that leaves the list later, and asking
   await putOnHold(panel, 2).click();
   await expect.element(notWaiting(SPEED)).toBeVisible();
   lists.release();
+  // Refused once more, as the list only now shows which task it was.
+  await putOnHold(panel, 1).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
   await putOnHold(panel, 1).click();
   await expect.element(heading(panel, "On hold", 1)).toBeVisible();
 
@@ -1736,6 +1739,7 @@ it("a refused hold goes on without a task that leaves the list later, and asking
   await panel.getByRole("button", { name: "Ask for changes (1)", exact: true }).click();
   await expect.element(waitingFor(panel, 1)).not.toBeInTheDocument();
   expect(server.calls).toEqual([
+    sentBack(["csv", "speed"], { hold: true }),
     sentBack(["csv", "speed"], { hold: true }),
     sentBack(["csv"], { hold: true }),
     sentBack(["notes"], {}),

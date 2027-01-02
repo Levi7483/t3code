@@ -55,8 +55,6 @@ interface SendBackForm {
   readonly ids: ReadonlyArray<InitiativeTaskId>;
   readonly note: string;
   readonly sending: boolean;
-  /** The server refused a hold over one of `ids`, so those that left the list are dropped once. */
-  readonly dropsGone?: boolean;
 }
 
 /** A task as it is drawn, which is what approving it approves. */
@@ -210,10 +208,6 @@ function settle(key: string) {
     }
   }
   const dropsForm = waiting?.size === 0 && form?.sending === false;
-  const ids = form?.ids.filter((id) => waiting?.has(id) !== false) ?? [];
-  if (form?.dropsGone === true && !dropsForm && ids.length < form.ids.length) {
-    setPlanState(key, { form: { ids, note: form.note, sending: false } });
-  }
   const isSame =
     next.size === asked.size && [...next].every(([id, state]) => asked.get(id) === state);
   if (!isSame || dropsForm)
@@ -306,32 +300,33 @@ function approvalNow(
 }
 
 /**
- * Closes the form once all are sent back or on hold, and otherwise leaves it as the user had it.
- * `free` are those of `ids` with no other request. Outside the hook, as React Compiler skips one
+ * Closes the form once all are sent back or on hold, and otherwise leaves it as the user had it, but
+ * without `gone` once the server has refused them. Outside the hook, as React Compiler skips one
  * with `try`/`finally`.
  */
 async function sendFormBack(
   key: string,
   { initiativeId, ids, hold }: InitiativePlanSendBackInput,
   form: Pick<SendBackForm, "ids" | "note">,
-  free: ReadonlyArray<InitiativeTaskId>,
+  gone: ReadonlyArray<InitiativeTaskId>,
   request: () => Promise<AtomCommandResult<unknown, unknown>>,
 ) {
   setPlanState(key, { form: { ids, note: form.note, sending: true } });
+  const asked = ids.filter((id) => !gone.includes(id));
   let isSent = false;
-  let dropsGone = false;
+  let isRefused = false;
   try {
-    isSent = await decide(key, initiativeId, hold ? "hold" : "sendBack", free, async () => {
+    isSent = await decide(key, initiativeId, hold ? "hold" : "sendBack", asked, async () => {
       const reply = await request();
       const error = reply._tag === "Failure" ? Cause.squash(reply.cause) : null;
-      dropsGone =
-        hold === true &&
+      isRefused =
         isInitiativeTaskError(error) &&
         (error.reason === "wrong-status" || error.reason === "not-found");
       return reply;
     });
   } finally {
-    setPlanState(key, { form: isSent ? null : { ...form, sending: false, dropsGone } });
+    const left = isRefused ? form.ids.filter((id) => !gone.includes(id)) : form.ids;
+    setPlanState(key, { form: isSent ? null : { ids: left, note: form.note, sending: false } });
   }
 }
 
@@ -457,21 +452,28 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       );
     },
     /**
-     * With `hold`, the coordinator isn't told, and the server takes all of `chosen` or refuses.
-     * Only for `useInitiativeHoldsSupported`.
+     * With `hold`, the coordinator isn't told, and the server takes all of `chosen` and `gone` or
+     * refuses. `gone` were chosen too, but can't be sent back any more. Only for
+     * `useInitiativeHoldsSupported`.
      */
-    sendBack: async (chosen: ReadonlyArray<InitiativeTaskId>, text: string, hold: boolean) => {
-      const freeIds = free(chosen);
-      if (planState(key).form?.sending === true || freeIds.length === 0) return;
-      const ids = hold ? chosen : freeIds;
+    sendBack: async (
+      chosen: ReadonlyArray<InitiativeTaskId>,
+      text: string,
+      hold: boolean,
+      gone: ReadonlyArray<InitiativeTaskId>,
+    ) => {
+      const { form } = planState(key);
+      const ids = free(chosen);
+      if (form === null || form.sending || ids.length === 0) return;
+      const left = hold ? [...gone, ...chosen.filter((id) => !ids.includes(id))] : [];
       const note = text.trim();
       const input = {
         initiativeId,
-        ids,
+        ids: [...ids, ...left],
         ...(note === "" ? {} : { note }),
         ...(hold ? { hold } : {}),
       };
-      await sendFormBack(key, input, { ids: chosen, note: text }, freeIds, () =>
+      await sendFormBack(key, input, { ids: form.ids, note: text }, left, () =>
         sendTasksBack({ environmentId, input }),
       );
     },
@@ -483,10 +485,8 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     },
     /** Shows what is chosen to send back, or null to stop choosing. */
     setForm: (next: Pick<SendBackForm, "ids" | "note"> | null) => {
-      const { form } = planState(key);
-      if (form?.sending === true) return;
-      const dropsGone = form?.dropsGone === true;
-      setPlanState(key, { form: next && { ...next, sending: false, dropsGone } });
+      if (planState(key).form?.sending === true) return;
+      setPlanState(key, { form: next && { ...next, sending: false } });
     },
   };
 }
