@@ -352,7 +352,6 @@ const make = Effect.gen(function* () {
         yield* saveProblem(row.runId, {
           ...RunPullRequestPolicy.mergedProblem(row),
           threadId: null,
-          reason: "It rests on a one-way door, and T3 found it merged when it went to hold it.",
           row,
         });
       }
