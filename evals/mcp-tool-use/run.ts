@@ -519,6 +519,8 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     /** The linked thread that delegated here, and this environment's name, for T3's sender note. */
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+    /** The thread here that delegated, for the same note. T3 sends it to every delegated child. */
+    senderThreadId: Schema.optional(ThreadId),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
     /** true: `prompt` is a pull request wake on a thread snoozed with no end, so T3 adds its note. */
@@ -1726,10 +1728,13 @@ export const buildMessages = (sample: Sample) => {
   );
   const childPrompt = () => {
     const task = taskPrompt({ task: prompt, role: delegateRole });
-    const { linkedSender } = testCase.setup;
-    return linkedSender === undefined
+    const { linkedSender, senderThreadId } = testCase.setup;
+    return linkedSender === undefined && senderThreadId === undefined
       ? task
-      : withMessageSenderNote({ createdBy: "agent", creationSource: "mcp", linkedSender }, task);
+      : withMessageSenderNote(
+          { createdBy: "agent", creationSource: "mcp", linkedSender, senderThreadId },
+          task,
+        );
   };
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
