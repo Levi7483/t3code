@@ -524,7 +524,13 @@ it.effect("a supervised run starts work at once, and stays on while a question i
         reason: "wrong-status",
         message: expect.stringContaining("still waits for the user"),
       });
-      const problem = { question: "Which?", options: [], reason: "Unclear", tasks: [] };
+      const problem = {
+        question: "Which?",
+        context: "Shops and schools need different pages.",
+        options: [],
+        reason: "Unclear",
+        tasks: [],
+      };
       expect(
         yield* refusal(
           server.report(run.initiativeId, { report: "fundamental-problem", ...problem }),

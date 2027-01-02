@@ -495,7 +495,6 @@ describe("the options of a decision", () => {
       options: [option("Server"), judged],
     });
     const explained = decisionToExplain(asked)!;
-    expect(explained.question.options).toEqual([option("Server"), option("Browser")]);
     for (const part of [
       "Drafts get lost.",
       "Not known or not checked: Size",

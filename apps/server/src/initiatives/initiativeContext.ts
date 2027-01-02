@@ -41,7 +41,7 @@ function sharedSections({ instructions, memory }: InitiativeContextInput): Reado
 
 /** How both roles ask the user, and when. */
 const DECISION_RULES = [
-  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text or a report. Only if no question tool is available, ask in your final message. Recommend an option, and say in the question whether it is a one-way or a two-way door, and whether your confidence in it is high or low and why.",
+  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text or a report. Only if no question tool is available, ask in your final message. Recommend an option, and say in the question whether it is a one-way or a two-way door, and whether your confidence in it is high or low and why. Each question must be answerable on its own: what it is about and why it came up, what you checked and what you didn't, 2-4 real options with their main trade-off, and which one is built now, if any.",
   "- Only what the user selects or writes is an answer, not a tool's acknowledgement. Until then, build nothing that depends on it: do what no answer could change, then end your turn.",
   '- In a planned interview, begin each header with its position and the total: "#5/12 Layout", or "#5/~12 Layout" while the total may change.',
   "- A two-way door is a choice that can be reversed later at little cost. Decide it alone and don't ask, however unsure you are, also when it changes the data model, core behavior or a calculation.",

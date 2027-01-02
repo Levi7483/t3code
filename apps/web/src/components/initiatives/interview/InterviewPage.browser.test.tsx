@@ -1026,7 +1026,7 @@ it("shows every option side by side, and looking at one is no answer", async () 
     await expect.element(radio(FRAMEWORK, name)).not.toBeChecked();
   }
   for (const [name, told] of [
-    ["Astro", /^Current.*No change.*Verdict: implement.*Astro would do\.Astro for all pages$/],
+    ["Astro", /^Current.*No change.*Verdict: implement.*Astro would do\. Astro for all pages$/],
     ["Hugo", /^Recommended.*Large change.*Verdict: maybe.*Hugo would do\./],
     ["Jekyll", /^Medium change.*Verdict: don't.*Jekyll would do\./],
   ] as const) {
@@ -1143,7 +1143,7 @@ it("offers the options of an older decision, with a choice that is none of them 
     .toHaveAccessibleDescription(/^Current/);
   await expect
     .element(card(HOSTING).getByRole("radio", { name: "Our own server", exact: true }))
-    .toHaveAccessibleDescription("RecommendedIn the basement");
+    .toHaveAccessibleDescription("Recommended In the basement");
   await expect.element(details(HOSTING)).not.toBeInTheDocument();
   await radio(HOSTING, "Rented").click();
   await button(HOSTING, "Save answer").click();

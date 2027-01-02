@@ -16,6 +16,7 @@ import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import {
   ABOUT_IN_EVIDENCE,
   complete,
+  judged,
   follow,
   type InitiativeRunKit,
   projectId,
@@ -312,7 +313,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
       yield* create("dates", { worker });
       yield* create("by-user");
       yield* create("rework", { after: null });
-      const options = [{ label: "Temporal", description: "Built in" }];
+      const options = [judged("Temporal"), judged("Luxon", { recommended: true })];
       const { decision } = yield* kit.decide(worker, { header: "Dates", options });
       const plans = [
         { task_id: "dates", approved_by_run: id, goal_reason: "Users see wrong dates" },

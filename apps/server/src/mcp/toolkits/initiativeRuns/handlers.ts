@@ -7,6 +7,7 @@ import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts"
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { toFailure } from "../initiative/handlers.ts";
+import { optionProblems } from "../../../initiatives/runInterview.ts";
 import { InitiativeRunReportToolkit, InitiativeRunToolkit } from "./tools.ts";
 
 const linkedCallers = { refused: "change this environment's initiatives" } as const;
@@ -81,7 +82,7 @@ const incomplete = (message: string) =>
 
 export const layerReport = McpToolAccess.toLayer(InitiativeRunReportToolkit, {
   initiative_run_report: McpToolAccess.writes(
-    ({ report, decision, question, options = [], reason, tasks }) =>
+    ({ report, decision, question, context, options = [], reason, tasks }) =>
       Effect.gen(function* () {
         const { thread } = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* InitiativeRunService.InitiativeRunService;
@@ -97,12 +98,15 @@ export const layerReport = McpToolAccess.toLayer(InitiativeRunReportToolkit, {
             : yield* send({ report, decision });
         }
         if (report !== "fundamental-problem") return yield* send({ report });
-        if (!question?.trim() || !reason?.trim() || tasks === undefined) {
-          return yield* incomplete(
-            "A fundamental problem needs question, reason and tasks. Pass tasks as [] when no task depends on it.",
+        const problems = options.length === 0 ? [] : optionProblems(options);
+        if (!question?.trim() || !context?.trim() || !reason?.trim() || tasks === undefined) {
+          problems.unshift(
+            "A fundamental problem needs question, context, reason and tasks. Pass tasks as [] when no task depends on it.",
           );
+          return yield* incomplete(problems.join(" "));
         }
-        return yield* send({ report, question, options, reason, tasks });
+        if (problems.length > 0) return yield* incomplete(problems.join(" "));
+        return yield* send({ report, question, context, options, reason, tasks });
       }),
     { linkedCallers },
   ),

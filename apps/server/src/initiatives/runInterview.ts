@@ -2,6 +2,8 @@
 import * as NodeCrypto from "node:crypto";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS,
+  INITIATIVE_RUN_OPTION_DETAILS,
   INITIATIVE_RUN_QUESTION_MAX_CHARS,
   type InitiativeRunAnswer,
   type InitiativeRunConfidence,
@@ -18,6 +20,9 @@ import {
   isAnswerRequired,
   isOneWayDoor,
   isPermission,
+  isSameOption,
+  optionName,
+  recommendedOptions,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -128,8 +133,15 @@ export const decisionsMeant = <
       (taskIds === undefined || sameTasks(decision.taskIds, taskIds)),
   );
 
-const DECISION_FIELDS = ["question", "choice", "reason", "confidence", "undoable"] as const;
-const PERMISSION_FIELDS = ["question", "choice", "reason", "undoable"] as const;
+const DECISION_FIELDS = [
+  "question",
+  "context",
+  "choice",
+  "reason",
+  "confidence",
+  "undoable",
+] as const;
+const PERMISSION_FIELDS = ["question", "context", "choice", "reason", "undoable"] as const;
 
 /** What an agent still has to pass before the item can be saved as this kind. */
 export const missingFields = (
@@ -142,6 +154,57 @@ export const missingFields = (
       ? PERMISSION_FIELDS
       : (["question"] as const)
   ).filter((field) => item[field] === undefined || item[field] === null);
+
+/** What keeps each option from being judged on its own. */
+export const detailProblems = (options: ReadonlyArray<InitiativeRunOption>) =>
+  options.flatMap((option, index) => {
+    const name = optionName(option.label) || `number ${index + 1}`;
+    const missing = [
+      ...(option.label.trim() === "" ? ["label"] : []),
+      ...(["change", "verdict"] as const).filter((field) => option[field] == null),
+      ...INITIATIVE_RUN_OPTION_DETAILS.filter((field) => !option[field]?.trim()),
+    ];
+    const tooLong = INITIATIVE_RUN_OPTION_DETAILS.filter(
+      (field) => (option[field]?.length ?? 0) > INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS,
+    );
+    return [
+      ...(missing.length === 0 ? [] : [`Option "${name}" has no ${missing.join(", ")}.`]),
+      ...(tooLong.length === 0
+        ? []
+        : [
+            `Option "${name}" can have at most ${INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS} characters in each of: ${tooLong.join(", ")}.`,
+          ]),
+    ];
+  });
+
+/** What keeps the user from choosing among the options an agent gives. */
+export const optionProblems = (options: ReadonlyArray<InitiativeRunOption>) => [
+  ...(options.length >= 2 && options.length <= 4
+    ? []
+    : [
+        "Pass 2-4 options. If there is no real alternative, leave options out and say why in context.",
+      ]),
+  ...detailProblems(options),
+  ...(options.some(({ label }, index) =>
+    options.slice(0, index).some((other) => isSameOption(label, other.label)),
+  )
+    ? ["Give each option its own label."]
+    : []),
+  ...(recommendedOptions(options).length === 1
+    ? []
+    : ["Set recommended to true for exactly one option."]),
+];
+
+/** What keeps the user from seeing which of the options the agent built. */
+export const choiceProblems = (
+  options: ReadonlyArray<InitiativeRunOption>,
+  choice: string | null | undefined,
+) =>
+  choice == null || options.some(({ label }) => isSameOption(label, choice))
+    ? []
+    : [
+        `choice has to be the label of one of the options, word for word: ${options.map(({ label }) => `"${optionName(label)}"`).join(", ")}. Put the rest in reason.`,
+      ];
 
 interface PullRequestKey {
   readonly host: string;
@@ -526,16 +589,34 @@ export const decisionVersion = ({
   kind,
   header,
   question,
+  options,
   choice,
   reason,
+  evidence,
   undoable,
   changedTo,
   reworkState,
-}: Pick<ReviewedDecision, "kind" | "header" | "question" | "choice" | "reason" | "undoable"> & {
+}: Pick<
+  ReviewedDecision,
+  "kind" | "header" | "question" | "options" | "choice" | "reason" | "evidence" | "undoable"
+> & {
   readonly round: number;
   readonly changedTo: string | null;
   readonly reworkState: InitiativeRunReworkState | null;
-}) => hashOf([round, kind, header, question, choice, reason, undoable, changedTo, reworkState]);
+}) =>
+  hashOf([
+    round,
+    kind,
+    header,
+    question,
+    options,
+    choice,
+    reason,
+    evidence,
+    undoable,
+    changedTo,
+    reworkState,
+  ]);
 
 export const keepAllChoices = (
   run: { readonly state: InitiativeRunState; readonly round: number },

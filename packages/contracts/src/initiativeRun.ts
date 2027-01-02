@@ -16,8 +16,10 @@ import { PullRequestRef, PullRequestState } from "./pullRequest.ts";
 export const INITIATIVE_RUN_QUESTION_MAX_CHARS = 1_000;
 /** Of an option's label, and of its description. */
 export const INITIATIVE_RUN_OPTION_MAX_CHARS = 300;
+/** Of each text in `INITIATIVE_RUN_OPTION_DETAILS`. */
+export const INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS = 400;
 export const INITIATIVE_RUN_OPTIONS_MAX = 10;
-/** Of a choice, of its reason, of what can't be undone, and of its evidence. */
+/** Of a choice, its reason, what can't be undone, its evidence, its context and its gaps. */
 export const INITIATIVE_RUN_TEXT_MAX_CHARS = 2_000;
 export const INITIATIVE_RUN_GROUP_MAX_CHARS = 300;
 export const INITIATIVE_RUN_DECISIONS_MAX = 500;
@@ -87,11 +89,59 @@ export type InitiativeRunAnswer = typeof InitiativeRunAnswer.Type;
 export const InitiativeRunUserMerged = Schema.Literals(["merge", "auto-merge"]);
 export type InitiativeRunUserMerged = typeof InitiativeRunUserMerged.Type;
 
+/** How much would change compared with what is built now. */
+export const InitiativeRunOptionChange = Schema.Literals(["none", "small", "medium", "large"]);
+export type InitiativeRunOptionChange = typeof InitiativeRunOptionChange.Type;
+
+export const InitiativeRunOptionVerdict = Schema.Literals(["implement", "maybe", "avoid"]);
+export type InitiativeRunOptionVerdict = typeof InitiativeRunOptionVerdict.Type;
+
+/** An option of a caught question, or one saved by an older server, has only the first two. */
 export const InitiativeRunOption = Schema.Struct({
   label: Schema.String,
   description: Schema.String,
+  recommended: Schema.optionalKey(Schema.Boolean),
+  change: Schema.optionalKey(ForwardCompatibleNullable(InitiativeRunOptionChange)),
+  verdict: Schema.optionalKey(ForwardCompatibleNullable(InitiativeRunOptionVerdict)),
+  rationale: Schema.optionalKey(Schema.String),
+  pros: Schema.optionalKey(Schema.String),
+  cons: Schema.optionalKey(Schema.String),
+  risks: Schema.optionalKey(Schema.String),
+  assumptions: Schema.optionalKey(Schema.String),
 });
 export type InitiativeRunOption = typeof InitiativeRunOption.Type;
+
+/** The texts that judge an option. */
+export const INITIATIVE_RUN_OPTION_DETAILS = [
+  "rationale",
+  "pros",
+  "cons",
+  "risks",
+  "assumptions",
+] as const;
+
+export const hasOptionDetails = (option: InitiativeRunOption) =>
+  option.change != null ||
+  option.verdict != null ||
+  INITIATIVE_RUN_OPTION_DETAILS.some((detail) => option[detail] !== undefined);
+
+const RECOMMENDED_END = /\s*\(recommended\)$/i;
+
+/** Agents mark an option as recommended in its label, and leave that out when they name it. */
+export const optionName = (label: string) => label.trim().replace(RECOMMENDED_END, "");
+
+export const isSameOption = (left: string, right: string) =>
+  optionName(left).toLowerCase() === optionName(right).toLowerCase();
+
+/** The ones marked as such. Only without any, those whose label says so. */
+export const recommendedOptions = <Option extends InitiativeRunOption>(
+  options: ReadonlyArray<Option>,
+): ReadonlyArray<Option> => {
+  const marked = options.filter(({ recommended }) => recommended === true);
+  return marked.length > 0
+    ? marked
+    : options.filter(({ label }) => RECOMMENDED_END.test(label.trim()));
+};
 
 const PullRequestKey = Schema.Struct({
   host: Schema.String,
@@ -208,6 +258,48 @@ export const withConsequence = (consequence: string | null, reason: string | nul
   if (consequence === null) return own;
   const first = `${CONSEQUENCE_START}${consequence.trim().replace(/\s+/g, " ")}`;
   return own === null ? first : `${first}\n\n${own}`;
+};
+
+const CONTEXT_START = "What this is about: ";
+const GAPS_START = "Not known or not checked: ";
+
+const asParagraph = (text: string) => text.trim().replace(/\s+/g, " ");
+
+/** What a decision is about, and what wasn't checked, are saved as the first paragraphs of its evidence. */
+export const splitEvidence = (
+  evidence: string | null,
+): {
+  readonly context: string | null;
+  readonly gaps: string | null;
+  readonly evidence: string | null;
+} => {
+  let rest = (evidence ?? "").split("\n\n");
+  const take = (start: string) => {
+    const [first = ""] = rest;
+    const text = first.startsWith(start) ? first.slice(start.length).trim() : "";
+    if (text === "") return null;
+    rest = rest.slice(1);
+    return text;
+  };
+  const context = take(CONTEXT_START);
+  const gaps = take(GAPS_START);
+  return context === null && gaps === null
+    ? { context, gaps, evidence }
+    : { context, gaps, evidence: rest.length === 0 ? null : rest.join("\n\n") };
+};
+
+/** The evidence to save with these, in place of earlier ones. */
+export const withDetails = (
+  { context, gaps }: { readonly context: string | null; readonly gaps: string | null },
+  evidence: string | null,
+) => {
+  const { evidence: own } = splitEvidence(evidence);
+  const first = [
+    ...(context === null ? [] : [`${CONTEXT_START}${asParagraph(context)}`]),
+    ...(gaps === null ? [] : [`${GAPS_START}${asParagraph(gaps)}`]),
+  ];
+  if (first.length === 0) return own;
+  return [...first, ...(own === null || own === "" ? [] : [own])].join("\n\n");
 };
 
 /** Whether its interview can't be finished without an answer, also after one was given. */
