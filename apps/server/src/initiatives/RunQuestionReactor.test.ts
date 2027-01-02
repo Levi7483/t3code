@@ -12,7 +12,9 @@ import {
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadShell,
   OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -31,7 +33,9 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as CoordinatorQuestionReactor from "./CoordinatorQuestionReactor.ts";
 import { decisionId } from "./runInterview.ts";
 import * as RunQuestionReactor from "./RunQuestionReactor.ts";
 
@@ -54,6 +58,8 @@ interface Asking {
   readonly capability?: "live" | "message" | "not_resumable";
   readonly sessionGone?: true;
   readonly plainText?: true;
+  /** Its agent addressed the question to the coordinator. */
+  readonly forCoordinator?: true;
   /** Runs between the request and its questions. */
   readonly beforeItem?: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
 }
@@ -149,6 +155,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (kit: InitiativeRunHarness.In
             : { type: "not_resumable", reason: "Its session ended." },
       createdAt: now,
       resolvedAt: null,
+      ...(input.forCoordinator ? { askedOf: "coordinator" } : {}),
     };
     const event = {
       ...scope,
@@ -258,7 +265,13 @@ const withRun = <A, E, R>(
     (kit) =>
       makeWorld(kit).pipe(
         Effect.flatMap((world) => body(world, kit)),
-        Effect.provide(Layer.merge(RunQuestionReactor.layer, DelegatedTaskQuestionReactor.layer)),
+        Effect.provide(
+          Layer.mergeAll(
+            RunQuestionReactor.layer,
+            DelegatedTaskQuestionReactor.layer,
+            CoordinatorQuestionReactor.layer,
+          ),
+        ),
       ),
     {
       adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
@@ -887,6 +900,326 @@ it.effect("an answer that failed on a read is tried again", () =>
       expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["pending", ["saved"]]);
       yield* reactor.sweep;
       expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["resolved", ["answered"]]);
+    }),
+  ),
+);
+
+/** A worker's question for its coordinator, outside a run. */
+const withCoordinatorQuestions = <A, E, R>(
+  body: (
+    world: Effect.Success<ReturnType<typeof makeWorld>> & {
+      readonly questions: CoordinatorQuestionReactor.CoordinatorQuestionReactor["Service"];
+      /** Who is asked now: the user as every client sees it, the coordinator, or nobody. */
+      readonly asks: (threadId: ThreadId) => Effect.Effect<"user" | "coordinator" | null>;
+      readonly told: Effect.Effect<ReadonlyArray<string>>;
+      /** Saves how the coordinator's turn with the message about this question went. */
+      readonly endTurn: (
+        requestId: RuntimeRequestId,
+        status: OrchestrationV2Run["status"],
+      ) => Effect.Effect<void>;
+    },
+    kit: InitiativeRunHarness.InitiativeRunKit,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  withRun((world, kit) =>
+    Effect.gen(function* () {
+      yield* world.end;
+      const { orchestrator, initiativeId } = world;
+      const questions = yield* CoordinatorQuestionReactor.CoordinatorQuestionReactor;
+      const coordinator = Effect.orDie(orchestrator.getThreadProjection(initiativeId));
+      return yield* body(
+        {
+          ...world,
+          questions,
+          asks: (threadId) =>
+            Effect.gen(function* () {
+              const shell = (yield* orchestrator.getThreadShell(threadId))!;
+              const detail = ProjectionStore.threadShellFromProjection(
+                yield* orchestrator.getThreadProjection(threadId),
+              );
+              const askedBy = ({
+                pendingRuntimeRequest,
+                asksCoordinator,
+              }: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "asksCoordinator">) =>
+                pendingRuntimeRequest !== null ? "user" : asksCoordinator ? "coordinator" : null;
+              expect(askedBy(detail), "both ways to read a thread agree").toBe(askedBy(shell));
+              return askedBy(shell);
+            }).pipe(Effect.orDie),
+          told: Effect.map(coordinator, ({ messages }) => messages.map(({ text }) => text)),
+          endTurn: (requestId, status) =>
+            Effect.gen(function* () {
+              const { messages, runs, thread } = yield* coordinator;
+              const { runId } = messages.find(({ text }) => text.includes(requestId))!;
+              const run = runs.find(({ id }) => id === runId)!;
+              yield* kit.createRun(thread, status, {
+                ...run,
+                status,
+                completedAt: yield* DateTime.now,
+              });
+            }).pipe(Effect.orDie),
+        },
+        kit,
+      );
+    }),
+  );
+
+it.effect.each([{ plainText: true }, { capability: "live" }] as const)(
+  "a question for the coordinator reaches it once, and its answer spares the user: %j",
+  (input) =>
+    withCoordinatorQuestions(
+      ({ worker, initiativeId, ask, asks, told, questions, requestOf, respond, endTurn }) =>
+        Effect.gen(function* () {
+          const wakes = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+          const asked = yield* ask(worker, { ...input, forCoordinator: true });
+          expect(yield* asks(worker.id)).toBe("coordinator");
+          yield* wakes.handle(asked.event);
+          yield* questions.handle(asked.event);
+          yield* questions.sweep;
+          expect(yield* told).toEqual([
+            CoordinatorQuestionReactor.coordinatorQuestionNotice({
+              childThreadId: worker.id,
+              requestId: asked.requestId,
+            }),
+          ]);
+
+          yield* respond(asked, initiativeId);
+          yield* endTurn(asked.requestId, "completed");
+          yield* questions.sweep;
+          expect(yield* requestOf(asked)).toMatchObject({ status: "resolved" });
+          expect(yield* asks(worker.id)).toBe(null);
+          expect(yield* told).toHaveLength(1);
+        }),
+    ),
+);
+
+it.effect("a question the coordinator passes on reaches the user once, for good", () =>
+  withCoordinatorQuestions(
+    ({ worker, ask, asks, told, questions, requestOf, orchestrator, endTurn }, kit) =>
+      Effect.gen(function* () {
+        const wakes = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+        const asked = yield* ask(worker, { plainText: true, forCoordinator: true });
+        yield* questions.handle(asked.event);
+        const passOn = (name: string) =>
+          orchestrator.dispatch({
+            type: "runtime-request.ask-user",
+            commandId: CommandId.make(`pass-on:${name}`),
+            threadId: worker.id,
+            requestId: asked.requestId,
+          });
+        yield* passOn("first");
+        expect(yield* asks(worker.id)).toBe("user");
+
+        // The agent's own copy of the request must not take it back.
+        yield* kit.record({
+          type: "runtime-request.updated",
+          threadId: worker.id,
+          payload: asked.event.payload,
+        });
+        yield* passOn("again");
+        yield* endTurn(asked.requestId, "completed");
+        yield* questions.sweep;
+        const passedOn = yield* requestOf(asked);
+        expect(passedOn).toMatchObject({ status: "pending", askedOf: "user" });
+        yield* wakes.handle({ ...asked.event, payload: passedOn });
+        expect(yield* asks(worker.id)).toBe("user");
+        expect(yield* told).toHaveLength(1);
+      }),
+  ),
+);
+
+it.effect.each(["completed", "failed", "interrupted", "cancelled"] as const)(
+  "a question the coordinator left when its turn was %s goes to the user",
+  (status) =>
+    withCoordinatorQuestions(({ worker, ask, asks, questions, endTurn }) =>
+      Effect.gen(function* () {
+        const { event, requestId } = yield* ask(worker, { plainText: true, forCoordinator: true });
+        yield* questions.handle(event);
+        expect(yield* asks(worker.id)).toBe("coordinator");
+        yield* endTurn(requestId, status);
+        yield* questions.sweep;
+        expect(yield* asks(worker.id)).toBe("user");
+      }),
+    ),
+);
+
+it.effect(
+  "a question goes to the user after ten minutes, without a message left in the queue",
+  () =>
+    withCoordinatorQuestions(({ worker, initiativeId, orchestrator, ask, asks, questions }) =>
+      Effect.gen(function* () {
+        const { event } = yield* ask(worker, { plainText: true, forCoordinator: true });
+        yield* questions.handle(event);
+        yield* TestClock.adjust("9 minutes");
+        yield* questions.sweep;
+        expect(yield* asks(worker.id)).toBe("coordinator");
+        yield* TestClock.adjust("1 minute");
+        yield* questions.sweep;
+        expect(yield* asks(worker.id)).toBe("user");
+        const { runs } = yield* orchestrator.getThreadProjection(initiativeId);
+        expect(runs.map(({ status }) => status)).not.toContain("queued");
+      }),
+    ),
+);
+
+it.effect.each(["paused", "archived", "deleted", "unattended"] as const)(
+  "a question for a coordinator that can't act goes on at once: %s",
+  (how) =>
+    withCoordinatorQuestions(
+      ({ worker, initiativeId, start, orchestrator, ask, asks, questions }, kit) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const stop = {
+            paused: sql`UPDATE initiatives SET paused_at = '2027-01-01T00:00:00.000Z'`,
+            archived: sql`
+              UPDATE orchestration_v2_projection_threads SET archived_at = '2027-01-01T00:00:00.000Z'
+              WHERE thread_id = ${initiativeId}
+            `,
+            deleted: sql`
+              UPDATE orchestration_v2_projection_threads SET deleted_at = '2027-01-01T00:00:00.000Z'
+              WHERE thread_id = ${initiativeId}
+            `,
+            unattended: start,
+          }[how];
+          const before = yield* ask(worker, { plainText: true, forCoordinator: true });
+          yield* questions.handle(before.event);
+          expect(yield* asks(worker.id)).toBe("coordinator");
+          yield* stop;
+          yield* questions.sweep;
+          expect(yield* asks(worker.id)).toBe("user");
+
+          const other = yield* kit.worker("other", initiativeId);
+          const after = yield* ask(other, { plainText: true, forCoordinator: true });
+          yield* questions.handle(after.event);
+          expect(yield* asks(other.id)).toBe("user");
+          if (how !== "deleted") {
+            const { messages } = yield* orchestrator.getThreadProjection(initiativeId);
+            expect(messages.filter(({ text }) => text.includes(after.requestId))).toEqual([]);
+          }
+        }),
+    ),
+);
+
+it.effect("the coordinator is still told when the worker's task ends with the question", () =>
+  withCoordinatorQuestions(({ worker, initiativeId, orchestrator, ask, asks, questions }) =>
+    Effect.gen(function* () {
+      const wakes = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const { event } = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(event);
+      const { subagents } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* wakes.handle({
+        id: EventId.make("task-ended"),
+        type: "subagent.updated",
+        threadId: initiativeId,
+        occurredAt: event.occurredAt,
+        payload: { ...subagents[0]!, status: "completed" },
+      });
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("coordinator");
+    }),
+  ),
+);
+
+it.effect("a worker can wait for the coordinator and the user at the same time", () =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, asks, questions, requestOf }) =>
+    Effect.gen(function* () {
+      const first = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(first.event);
+      const second = yield* ask(worker, { capability: "live" });
+      yield* questions.handle(second.event);
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("user");
+      expect((yield* requestOf(first)).askedOf).toBe("coordinator");
+      const { pendingRuntimeRequest } = (yield* orchestrator.getThreadShell(worker.id))!;
+      expect(pendingRuntimeRequest?.id, "the user sees only their own").toBe(second.requestId);
+    }),
+  ),
+);
+
+it.effect("settling a worker can't cancel a question that the user hasn't seen", () =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, questions, requestOf }) =>
+    Effect.gen(function* () {
+      const asked = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(asked.event);
+      yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle"),
+          threadId: worker.id,
+        }),
+      );
+      expect(yield* requestOf(asked)).toMatchObject({ status: "pending", askedOf: "coordinator" });
+    }),
+  ),
+);
+
+it.effect("a question goes on at once when the coordinator's queue is held", () =>
+  withCoordinatorQuestions(({ worker, initiativeId, orchestrator, ask, asks, questions }, kit) =>
+    Effect.gen(function* () {
+      const { event, requestId } = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(event);
+      const { messages, runs, thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      const { runId } = messages.find(({ text }) => text.includes(requestId))!;
+      const run = runs.find(({ id }) => id === runId)!;
+      yield* kit.createRun(thread, "queued", { ...run, status: "queued", queueHeld: true });
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("user");
+    }),
+  ),
+);
+
+it.effect("only a thread that a coordinator delegated to can ask it first", () =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, asks, questions }, kit) =>
+    Effect.gen(function* () {
+      const helper = yield* kit.worker("helper", worker.id);
+      const { event, requestId } = yield* ask(helper, {
+        capability: "live",
+        forCoordinator: true,
+      });
+      expect(yield* asks(helper.id), "its parent isn't the coordinator").toBe("user");
+      yield* questions.handle(event);
+      yield* (yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor).handle(event);
+      const { messages } = yield* orchestrator.getThreadProjection(worker.id);
+      expect(
+        messages.filter(({ text }) => text.includes(requestId)),
+        "its parent hears of it as before",
+      ).toHaveLength(1);
+
+      const alone = yield* kit.createThread("alone", InitiativeRunHarness.projectId, null);
+      yield* ask(alone, { plainText: true, forCoordinator: true });
+      expect(yield* asks(alone.id), "nobody is above it").toBe("user");
+    }),
+  ),
+);
+
+it.effect("in a supervised run the coordinator settles only what is addressed to it", () =>
+  withRun(({ worker, initiativeId, runId, ask, requestOf, respond, reactor }, kit) =>
+    Effect.gen(function* () {
+      const questions = yield* CoordinatorQuestionReactor.CoordinatorQuestionReactor;
+      yield* kit.runs.move({
+        runId,
+        from: ["running"],
+        to: "running",
+        values: { supervised: true },
+      });
+      const sibling = yield* kit.worker("sibling", initiativeId);
+      const first = yield* ask(worker, { forCoordinator: true });
+      yield* questions.handle(first.event);
+      yield* reactor.sweep;
+      for (const another of [worker.id, sibling.id]) {
+        expect(yield* Effect.flip(respond(first, another))).toMatchObject({
+          _tag: "OrchestratorOnlyUserAnswersError",
+        });
+      }
+      yield* respond(first, initiativeId);
+      expect((yield* requestOf(first)).status).toBe("resolved");
+
+      const second = yield* ask(worker, { forCoordinator: true });
+      yield* questions.handle(second.event);
+      yield* TestClock.adjust("10 minutes");
+      yield* questions.sweep;
+      expect(yield* Effect.flip(respond(second, initiativeId))).toMatchObject({
+        _tag: "OrchestratorOnlyUserAnswersError",
+      });
     }),
   ),
 );

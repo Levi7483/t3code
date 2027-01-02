@@ -162,18 +162,25 @@ interface HeldBranch {
 
 /**
  * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
- * any version of it that Git recorded here or T3 saved. What is already on the remote's default
- * branch, let go, or only of the branch below doesn't count. If that can't be told, it fails.
+ * any version of it that Git recorded here or T3 saved. What is on the remote's default branch, only
+ * of the branch below (if a run let go of that, of its approved head), or was let go without any of
+ * it doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
   readonly cwd: string;
   readonly remote: string;
   /** `sha`, when given, is the commit that is checked instead of what `ref` is by now. */
   readonly head: { readonly ref: string; readonly sha?: string | undefined };
+  /** Whether `head` is merged already, so that the default branch may have all of it by now. */
+  readonly isMerged?: boolean;
   readonly defaultBranch: string;
   readonly held: ReadonlyArray<Held>;
-  /** Commits that the user let go. */
+  /** Heads that the user let go. They limit what is held, never what lands. */
   readonly accepted: ReadonlyArray<string>;
+  /** Those of them that are the heads of pull requests which this one is stacked on. */
+  readonly approvedBelow?: (held: Held) => ReadonlyArray<string>;
+  /** Branches that a run let go of. Only an approved head says which of their commits count. */
+  readonly released?: ReadonlySet<string>;
   /** The branch `head` is merged into, when that isn't the default branch. */
   readonly base?: string | undefined;
   readonly headRefOf?: HeadRefOf;
@@ -201,9 +208,38 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   const mainline = fetched.get(branchRef(defaultBranch));
   if (mainline === undefined) return yield* unreadable(branchRef(defaultBranch));
 
-  const known = yield* Effect.forEach(input.accepted, git.commit);
   const base = input.base === undefined ? undefined : fetched.get(branchRef(input.base));
-  const elsewhere = [mainline, base, ...known].flatMap((sha) => sha ?? []);
+  /** The default branch before the merge, or as it is when that can't be told. */
+  const beforeMerge = Effect.gen(function* () {
+    const after = new Set(yield* git.commitsOf("--ancestry-path", mainline, `^${head}`));
+    const line = yield* git.commitsOf("--first-parent", "--reverse", mainline, `^${head}`);
+    const merge = line.find((commit) => after.has(commit));
+    return (merge === undefined ? null : yield* git.commit(`${merge}^1`)) ?? mainline;
+  });
+  const main = input.isMerged === true ? yield* beforeMerge : mainline;
+  const landed = [main, base].flatMap((sha) => (sha === undefined ? [] : `^${sha}`));
+  const landing = new Set(yield* git.commitsOf(head, ...landed));
+  const accepted = new Set(input.accepted);
+  /** Each commit after its parents, with their ids. */
+  const historyOf = (...revisions: ReadonlyArray<string>) =>
+    Effect.map(git.commitsOf("--parents", "--topo-order", "--reverse", ...revisions), (history) =>
+      history.map((line) => line.split(" ")),
+    );
+  /** Those of the heads that have none of the commits in their history. */
+  const without = Effect.fnUntraced(function* (
+    heads: ReadonlySet<string>,
+    commits: ReadonlyArray<string>,
+    versions: ReadonlyArray<string>,
+  ) {
+    if (heads.size === 0) return [];
+    const carrying = new Set(commits);
+    const found: Array<string> = [];
+    for (const [commit = "", ...parents] of yield* historyOf(...versions, ...landed)) {
+      if (parents.some((parent) => carrying.has(parent))) carrying.add(commit);
+      if (heads.has(commit) && !carrying.has(commit)) found.push(commit);
+    }
+    return found;
+  });
 
   const readSaved = Effect.fnUntraced(function* (sha: string, what: string) {
     const local = yield* git.commit(sha);
@@ -224,11 +260,12 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     held,
     Effect.fnUntraced(function* (row) {
       const own = yield* readHead(row);
-      const below = row.baseBranch === null ? undefined : fetched.get(branchRef(row.baseBranch));
+      const below =
+        row.baseBranch === null || input.released?.has(row.baseBranch)
+          ? undefined
+          : fetched.get(branchRef(row.baseBranch));
       const isInBelow = (version: string) =>
         below === undefined ? Effect.succeed(false) : git.isAncestor(version, below);
-      const withBelow =
-        below === undefined || (yield* isInBelow(own)) ? elsewhere : [...elsewhere, below];
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
       const fetchedHere =
         row.headBranch === null ? [] : yield* git.fetchedVersions(remote, row.headBranch);
@@ -242,32 +279,56 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
           message: `The branch of #${row.number} has had too many versions to compare.`,
         });
       }
-      const landing = new Set(
-        yield* git.commitsOf(head, ...elsewhere.map((commit) => `^${commit}`)),
-      );
-      if (log?.written.some((commit) => landing.has(commit))) return true;
+      const written = log?.written ?? [];
+      const approved = (yield* Effect.forEach(
+        input.approvedBelow?.(row) ?? [],
+        git.commit,
+      )).flatMap((sha) => sha ?? []);
+      // A stack that was split after it was written has the lower part's commits in this branch's
+      // record too, so for that part only what was this pull request's head counts.
+      const split = yield* without(new Set(approved), [own, ...saved], approved);
+      const exempt = [
+        ...split,
+        ...(yield* without(accepted, [own, ...saved, ...written], versions)),
+      ].map((sha) => `^${sha}`);
+      const excluded = [...landed, ...exempt];
+      const withBelow =
+        below === undefined || (yield* isInBelow(own)) ? excluded : [...excluded, `^${below}`];
+      const writtenHere = written.filter((commit) => landing.has(commit));
+      if (writtenHere.length > 0) {
+        const ofSplit = new Set(split.length === 0 ? [] : yield* git.commitsOf(...split));
+        if (writtenHere.some((commit) => !ofSplit.has(commit))) return true;
+      }
       const isShared = Effect.fnUntraced(function* (
         compared: ReadonlyArray<string>,
-        excluded: ReadonlyArray<string>,
+        exclude: ReadonlyArray<string>,
       ) {
         if (compared.length === 0) return false;
-        const exclude = excluded.map((commit) => `^${commit}`);
-        const commits = yield* git.commitsOf(...compared, ...exclude);
-        if (commits.some((commit) => landing.has(commit))) return true;
-        const copies = yield* Effect.forEach(yield* git.tipsOf(compared), (version) =>
+        const theirs = new Set<string>();
+        const tips = new Set<string>();
+        for (const [commit = "", ...parents] of yield* historyOf(...compared, ...exclude)) {
+          if (landing.has(commit)) return true;
+          theirs.add(commit);
+          // Git finds no copy that a merge has on both of its sides, so each side is compared.
+          if (parents.length > 1) continue;
+          for (const parent of parents) tips.delete(parent);
+          tips.add(commit);
+        }
+        if (tips.size > VERSIONS_READ) return yield* unreadable(`the patches of #${row.number}`);
+        const copies = yield* Effect.forEach([...tips], (version) =>
           git.commitsOf(
             "--no-merges",
             "--cherry-mark",
             "--right-only",
             `${head}...${version}`,
-            ...exclude,
+            ...landed,
           ),
         );
-        return copies.flat().some((line) => line.startsWith("="));
+        return copies.flat().some((line) => line.startsWith("=") && theirs.has(line.slice(1)));
       });
       // The branch below may have got one of these since, which makes it no less held.
       const heldBelow = yield* Effect.filter([...new Set(saved)], isInBelow);
-      return (yield* isShared(versions, withBelow)) || (yield* isShared(heldBelow, elsewhere));
+      return (yield* isShared(versions, withBelow)) || (yield* isShared(heldBelow, excluded));
     }),
   );
 });

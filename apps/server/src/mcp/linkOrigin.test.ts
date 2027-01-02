@@ -324,6 +324,7 @@ const askLiveQuestion = Effect.fn("test.askLiveQuestion")(function* (
   threadId: ThreadId,
   name: string,
   outlivesTurn = false,
+  askedOf?: "coordinator",
 ) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sessionId = ProviderSessionId.make(`session:${name}`);
@@ -365,6 +366,7 @@ const askLiveQuestion = Effect.fn("test.askLiveQuestion")(function* (
         : { type: "live", providerSessionId: sessionId },
       createdAt: now,
       resolvedAt: null,
+      ...(askedOf === undefined ? {} : { askedOf }),
     },
   });
   yield* projections.apply({
@@ -1161,6 +1163,18 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         outcomes,
         rows.map(([caller, target, expected, message]) => [caller, target, expected, message]),
       );
+
+      const held = yield* askLiveQuestion(id("worker"), "held", false, "coordinator");
+      const passOn = use("coordinator", "worker", held, "t3_pending_request", {
+        action: "ask_user",
+        requestId: held,
+        threadId: id("worker"),
+      });
+      assert.deepInclude(yield* passOn, { code: undefined, status: "pending" });
+      const { runtimeRequests } = yield* projections.getThreadProjection(id("worker"));
+      assert.equal(runtimeRequests.find((request) => request.id === held)?.askedOf, "user");
+      assert.deepInclude(yield* passOn, { code: "invalid_request", status: "pending" });
+      assert.deepInclude(yield* respond("coordinator", "worker", held), answered);
 
       // Without a thread the call is about the caller's own question.
       const self = "worker's side chat";

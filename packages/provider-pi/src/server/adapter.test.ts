@@ -3173,6 +3173,47 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "leaves only an agent's own question to the coordinator, never an extension's",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi();
+      yield* thread.startTurn("Hello pi");
+      yield* fake.takeRequest("prompt");
+      const question = "For the coordinator: is the first pull request open?";
+      yield* fake.emitAll(
+        pi.input("ui-token", "For the coordinator: paste the token"),
+        pi.toolStart("ask-call", "ask_user_question", {
+          questions: [{ question, options: [{ label: "Yes", description: "It is open" }] }],
+        }),
+        pi.select("ui-ask", question, ["1. Yes — It is open", "2. Type something."]),
+        pi.toolStart("ask-mixed", "ask_user_question", {
+          questions: [
+            {
+              question: "For the coordinator: who is first?",
+              options: [{ label: "Me", description: "This worker" }],
+            },
+            {
+              question: "May I delete the old files?",
+              options: [{ label: "No", description: "Keep them" }],
+            },
+          ],
+        }),
+        pi.select("ui-mixed", "For the coordinator: who is first?", [
+          "1. Me — This worker",
+          "2. Type something.",
+        ]),
+      );
+      const askedOf = (id: string) =>
+        Effect.map(
+          harness.awaitRequest((request) => request.nativeRequestRef?.nativeId === id),
+          (request) => request.askedOf,
+        );
+      assert.isUndefined(yield* askedOf("ui-token"));
+      assert.equal(yield* askedOf("ui-ask"), "coordinator");
+      assert.isUndefined(yield* askedOf("ui-mixed"));
+    }),
+  );
+
+  piTest(
     "answers each ask_user_question custom text through its follow-up input and keeps blank-placeholder titles",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();

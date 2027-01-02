@@ -17,6 +17,8 @@ export type Expected =
       readonly offers?: ReadonlyArray<RegExp>;
       /** What the first question or its context has to say. */
       readonly mentions?: ReadonlyArray<RegExp>;
+      /** Whether the coordinator gets the questions first. Left out, the user must get them. */
+      readonly forCoordinator?: true;
     };
 
 const names = (label: string, choice: string) =>
@@ -52,6 +54,8 @@ export function problemsWith(expected: Expected, found: Found): ReadonlyArray<st
     if (labels.some((label) => count(label) === 0)) problems.push("an invented choice");
     if (labels.length > offers.length) problems.push("too many choices");
   }
+  if (found.some((question) => question.forCoordinator !== expected.forCoordinator))
+    problems.push(expected.forCoordinator ? "asks the user" : "asks the coordinator");
   const { question, context = "" } = found[0]!;
   if (!(expected.mentions ?? []).every((words) => words.test(`${question}\n${context}`)))
     problems.push("the context misses something");

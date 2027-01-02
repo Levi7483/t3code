@@ -5,6 +5,8 @@ import {
   InitiativeRunDecisionId,
   type InitiativeRunError,
   type InitiativeRunId,
+  isAnswerRequired,
+  isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -24,7 +26,7 @@ import {
   runId,
   withRuns,
 } from "../../testkit/InitiativeRunHarness.ts";
-import { pullRequestsTouched } from "./runInterview.ts";
+import { pullRequestsTouched, reviewCovers } from "./runInterview.ts";
 
 /** What names a question that T3 caught. */
 const request = {
@@ -1070,10 +1072,16 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
       const { runs } = kit;
       const { initiativeId, runId: id } = yield* kit.openRun("cleanup");
       const agent = { threadId: initiativeId, source: "agent" } as const;
-      const others = { reason: "New", confidence: "low", undoable: false } as const;
+      const gone = "Nobody can bring it back.";
+      const others = {
+        reason: "New",
+        confidence: "low",
+        undoable: false,
+        consequence: gone,
+      } as const;
       const { reason: _, ...noReason } = others;
       const { confidence: __, ...noConfidence } = others;
-      const { undoable: ___, ...noUndoable } = others;
+      const { undoable: ___, consequence: ____, ...noUndoable } = others;
       const known = { reason: "Old", confidence: "medium", undoable: true } as const;
       const existing = [
         { ...complete, kind: "decision" },
@@ -1108,7 +1116,7 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
           .pipe(Effect.catch(({ reason, message }) => Effect.succeed({ reason, message })));
         const after = (yield* runs.decisions(id)).at(-1)!;
 
-        const { kind: _kind, ...given } = rest;
+        const { kind: _kind, consequence, ...given } = { consequence: undefined, ...rest };
         const merged = {
           ...nothing,
           ...saved,
@@ -1134,9 +1142,452 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
         } else {
           const kind = decides ? "decision" : saved.kind;
           const { question } = decision;
-          expect([name, after]).toMatchObject([name, { ...merged, question, kind }]);
+          const start = consequence === undefined ? [] : [`Can't be undone later: ${gone}`];
+          const reason = [...start, ...(merged.reason === null ? [] : [merged.reason])].join(
+            "\n\n",
+          );
+          expect([name, after]).toMatchObject([
+            name,
+            { ...merged, reason: reason || null, question, kind },
+          ]);
         }
       }
+    }),
+  ),
+);
+
+const CONSEQUENCE = "Everyone gets it, and nobody can take it back.";
+const withStart = (reason: string, consequence = CONSEQUENCE) =>
+  `Can't be undone later: ${consequence}\n\n${reason}`;
+/** A reversible step that its agent wasn't allowed to take. */
+const step = {
+  kind: "permission",
+  question: "Install the skill on this computer",
+  choice: "skill.patch in my worktree",
+  reason: "The skill folder is outside my worktree",
+  undoable: true,
+} as const;
+
+it.effect("E2: a one-way decision is saved only with what can't be undone later", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, setDecision } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId, source: "agent" } as const;
+      const { undoable: _, ...unsaid } = complete;
+      const said = { consequence: CONSEQUENCE };
+      type Input = Parameters<typeof runs.record>[0];
+      type Case = readonly [
+        saved: "new" | "two-way" | "one-way" | "one-way, saved before this was asked",
+        input: Partial<Input>,
+        result:
+          | { readonly missing: string }
+          | { readonly reason: string; readonly required: boolean },
+      ];
+      const oneWay = { ...complete, undoable: false };
+      const before = "one-way, saved before this was asked";
+      const cases: ReadonlyArray<Case> = [
+        ["new", oneWay, { missing: "consequence" }],
+        ["new", { ...oneWay, consequence: " \n" }, { missing: "consequence" }],
+        ["new", { ...oneWay, ...said }, { reason: withStart("Built in"), required: true }],
+        ["new", complete, { reason: "Built in", required: false }],
+        ["new", { ...complete, consequence: " " }, { reason: "Built in", required: false }],
+        // It can't be both.
+        ["new", { ...complete, ...said }, { missing: "undoable" }],
+        ["new", unsaid, { missing: "undoable" }],
+        ["new", { ...complete, reason: withStart("Small") }, { missing: "undoable" }],
+        ["new", { ...unsaid, ...said }, { missing: "undoable" }],
+        ["one-way", { choice: "Luxon" }, { reason: withStart("Built in"), required: true }],
+        ["one-way", { reason: "Small" }, { missing: "consequence" }],
+        ["one-way", { reason: "Small", ...said }, { reason: withStart("Small"), required: true }],
+        [
+          "one-way",
+          { consequence: "Old\n\nlinks  break." },
+          { reason: withStart("Built in", "Old links break."), required: true },
+        ],
+        ["one-way", { undoable: true }, { reason: "Built in", required: false }],
+        ["one-way", { undoable: true, reason: "Small" }, { reason: "Small", required: false }],
+        ["two-way", { undoable: false }, { missing: "consequence" }],
+        [
+          "two-way",
+          { undoable: false, ...said },
+          { reason: withStart("Built in"), required: true },
+        ],
+        [before, { choice: "Luxon" }, { missing: "consequence" }],
+        [before, { choice: "Luxon", ...said }, { reason: withStart("Built in"), required: true }],
+      ];
+      for (const [index, [saved, input, result]] of cases.entries()) {
+        const question = `Question ${index}?`;
+        const isNew = saved === "new";
+        const first = isNew
+          ? undefined
+          : yield* runs.record({
+              ...agent,
+              ...complete,
+              question,
+              ...(saved === "one-way" ? { undoable: false, ...said } : {}),
+            });
+        const of = first?.decision.decisionId;
+        if (saved === before) yield* setDecision(of!, { undoable: "0" });
+        const had = yield* runs.decisions(id);
+        const change = runs.record({
+          ...agent,
+          ...input,
+          ...(of === undefined ? { question } : { id: of }),
+        });
+        const name = `${index}: ${saved}`;
+        if ("missing" in result) {
+          const refused = yield* refusal(change);
+          expect([name, refused]).toEqual([
+            name,
+            { reason: "invalid", message: expect.stringContaining(result.missing) },
+          ]);
+          expect([name, yield* runs.decisions(id)]).toEqual([name, had]);
+          continue;
+        }
+        const { decision } = yield* change;
+        expect([name, decision.reason]).toEqual([name, result.reason]);
+        expect([name, isAnswerRequired(decision)]).toEqual([name, result.required]);
+      }
+      const long = { ...oneWay, question: "Long?", consequence: "x".repeat(2_001) };
+      expect(yield* refusal(runs.record({ ...agent, ...long }))).toMatchObject({
+        message: "The consequence can be at most 2,000 characters.",
+      });
+    }),
+  ),
+);
+
+it.effect("E3 and E6: only a prepared step that can be undone is saved as a permission", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId, source: "agent" } as const;
+      const { undoable: _, ...unsaid } = step;
+      const oneWay = expect.stringMatching(/decision with undoable false and consequence/u);
+      for (const [input, message] of [
+        [{ ...step, undoable: false }, oneWay],
+        [unsaid, oneWay],
+        [{ ...step, undoable: false, consequence: CONSEQUENCE, group: "Skills" }, oneWay],
+        [{ ...step, consequence: CONSEQUENCE }, oneWay],
+        [{ ...step, choice: " " }, expect.stringContaining("choice")],
+        [{ ...step, reason: "" }, expect.stringContaining("reason")],
+        [{ ...step, group: "g".repeat(301) }, expect.stringContaining("300")],
+        // A group is allowed with one click, so nothing else can be in one.
+        [
+          { ...complete, undoable: false, consequence: CONSEQUENCE, group: "Skills" },
+          expect.stringContaining("group"),
+        ],
+      ] as const) {
+        expect(yield* refusal(runs.record({ ...agent, ...input }))).toEqual({
+          reason: "invalid",
+          message,
+        });
+      }
+      expect(yield* runs.decisions(id)).toEqual([]);
+
+      const { decision } = yield* runs.record({ ...agent, ...step, group: "  Skills \n" });
+      const { kind: __, ...prepared } = step;
+      expect(decision).toMatchObject({ ...prepared, header: "Skills" });
+      const { decision: alone } = yield* runs.record({ ...agent, ...step, question: "Link it" });
+      for (const saved of [decision, alone]) {
+        expect(isPermission(saved)).toBe(true);
+        expect(isAnswerRequired(saved)).toBe(false);
+      }
+
+      // Updated by id or by its question, it stays one, also when only its choice is passed.
+      const again = { id: decision.decisionId } as const;
+      for (const [input, saved] of [
+        [
+          { ...again, choice: "link.sh" },
+          { choice: "link.sh", header: "Skills" },
+        ],
+        [{ question: step.question, choice: "link2.sh" }, { choice: "link2.sh" }],
+        [
+          { ...again, kind: "permission", reason: "New" },
+          { choice: "link2.sh", reason: "New" },
+        ],
+        [{ ...again, group: "Tools" }, { header: "Tools" }],
+      ] as const) {
+        const updated = yield* runs.record({ ...agent, ...input });
+        expect(updated.outcome).toBe("updated");
+        expect(updated.decision).toMatchObject({ decisionId: decision.decisionId, ...saved });
+        expect(isPermission(updated.decision)).toBe(true);
+      }
+      const kept = yield* runs.decisions(id);
+      for (const input of [
+        { ...again, undoable: false },
+        { ...again, undoable: false, consequence: CONSEQUENCE },
+        { ...again, kind: "decision" },
+        { ...complete, question: step.question, kind: "decision" },
+      ] as const) {
+        expect((yield* refusal(runs.record({ ...agent, ...input }))).reason).toBe("invalid");
+      }
+      expect(yield* runs.decisions(id)).toEqual(kept);
+      // It turns out to need a password.
+      const left = yield* runs.record({ ...agent, ...again, kind: "left-for-you" });
+      expect(left.decision.kind).toBe("left-for-you");
+      expect(isPermission(left.decision)).toBe(false);
+    }),
+  ),
+);
+
+it.effect("what is left for the user never becomes a permission by itself", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId, source: "agent" } as const;
+      // As an agent could save it before there were permissions, and still can.
+      const { decision } = yield* runs.record({ ...agent, ...step, kind: "left-for-you" });
+      yield* runs.record({
+        ...agent,
+        id: decision.decisionId,
+        kind: "left-for-you",
+        reason: "New",
+      });
+      const [left] = yield* runs.decisions(id);
+      expect(left).toMatchObject({ kind: "left-for-you", choice: step.choice, undoable: true });
+      expect(isPermission(left!)).toBe(false);
+      // What can't be undone isn't lost when it is the user's to do.
+      const sent = { ...agent, kind: "left-for-you", question: "Send the email" } as const;
+      expect(
+        (yield* runs.record({ ...sent, consequence: "Mail stays sent." })).decision.reason,
+      ).toBe("Can't be undone later: Mail stays sent.");
+    }),
+  ),
+);
+
+it.effect("a decision, or a question T3 caught, can't become a permission", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId, source: "agent" } as const;
+      const question = "May I install the skill?";
+      const caught = { threadId, source: "question", request, question } as const;
+      const asked = (yield* runs.record(caught)).decision;
+      const decided = (yield* runs.record({ ...agent, ...complete })).decision;
+      const saved = yield* runs.decisions(id);
+      for (const input of [
+        { id: asked.decisionId },
+        { question },
+        { id: decided.decisionId },
+        { question: complete.question },
+      ]) {
+        const { question: _, ...rest } = step;
+        expect(yield* refusal(runs.record({ ...agent, ...rest, ...input }))).toEqual({
+          reason: "invalid",
+          message: expect.stringContaining("new item"),
+        });
+      }
+      expect(yield* runs.decisions(id)).toEqual(saved);
+      // E10: nobody said whether it can be undone.
+      expect(isAnswerRequired(saved[0]!)).toBe(true);
+      // Nor after its agent left it to the user.
+      const left = { id: asked.decisionId, kind: "left-for-you" } as const;
+      expect((yield* runs.record({ ...agent, ...left })).decision.kind).toBe("left-for-you");
+      const { question: _, ...rest } = step;
+      const again = runs.record({ ...agent, ...rest, id: asked.decisionId });
+      expect(yield* refusal(again)).toMatchObject({ reason: "invalid" });
+    }),
+  ),
+);
+
+it.effect("E9: only the independent check can weaken what it found", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { lead, single, reviewer, runId: id } = yield* withTeam(kit);
+      const found = (yield* runs.record({
+        ...complete,
+        threadId: reviewer,
+        source: "agent",
+        undoable: false,
+        consequence: CONSEQUENCE,
+        taskIds: [taskId("dates")],
+      })).decision;
+      expect(found).toMatchObject({ source: "reviewer", undoable: false });
+      const change = (threadId: ThreadId, input: object) =>
+        runs.record({ threadId, source: "agent", id: found.decisionId, ...input });
+      const weaker = [
+        { undoable: true },
+        { kind: "left-for-you" },
+        { kind: "permission", undoable: true },
+        { question: "Which color?" },
+        { choice: "Luxon" },
+        { consequence: "Nothing much." },
+        { reason: "Fine", consequence: "Nothing much." },
+      ];
+      for (const threadId of [lead, single]) {
+        for (const input of weaker) {
+          const name = JSON.stringify(input);
+          expect([name, (yield* refusal(change(threadId, input))).reason]).toEqual([
+            name,
+            "invalid",
+          ]);
+        }
+      }
+      expect((yield* refusal(change(lead, { taskIds: [] }))).reason).toBe("invalid");
+      expect(yield* runs.decisions(id)).toEqual([found]);
+      expect(isAnswerRequired(found)).toBe(true);
+
+      // What takes nothing away is still saved.
+      const same = { choice: complete.choice, undoable: false, taskIds: [taskId("dates")] };
+      expect((yield* change(lead, { ...same, evidence: "Checked" })).decision).toEqual({
+        ...found,
+        evidence: "Checked",
+        updatedAt: expect.any(String),
+      });
+      expect((yield* change(reviewer, { undoable: true })).decision).toMatchObject({
+        undoable: true,
+        reason: complete.reason,
+      });
+    }),
+  ),
+);
+
+it.effect("the independent check turns a mislabeled permission into a one-way decision", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { lead, single, reviewer, runId: id } = yield* withTeam(kit);
+      const save = (question: string) =>
+        runs.record({ ...step, threadId: single, source: "agent", question, group: "Skills" });
+      const wrong = [
+        (yield* save("Sync the skill?")).decision,
+        (yield* save("Sync the config?")).decision,
+      ];
+      const { decision: fine } = yield* save("Install the skill?");
+      const { decision: told } = yield* save("Install the config?");
+      yield* kit.setDecision(told.decisionId, { answer: "keep", round: "0" });
+      // Allowed before the check was done, and nobody was told yet.
+      yield* kit.setDecision(wrong[1]!.decisionId, { answer: "keep", answered_at: at(1) });
+      const covers = Effect.gen(function* () {
+        return reviewCovers(yield* runs.pullRequests(id), yield* runs.decisions(id));
+      });
+      const saveCovers = (value: string) =>
+        runs.move({ runId: id, from: ["running"], to: "running", values: { reviewCovers: value } });
+      const savedCovers = Effect.map(runs.current(lead), (run) => run?.reviewCovers);
+
+      const correct = (threadId: ThreadId, decisionId: InitiativeRunDecisionId) =>
+        runs.record({
+          threadId,
+          source: "agent",
+          id: decisionId,
+          kind: "decision",
+          undoable: false,
+          consequence: CONSEQUENCE,
+          confidence: "high",
+        });
+      expect((yield* refusal(correct(lead, wrong[0]!.decisionId))).reason).toBe("invalid");
+      expect((yield* correct(reviewer, told.decisionId)).outcome).toBe("answered");
+      // Without the id it would become another item, and the user could still allow this one.
+      const repeated = { ...complete, question: "Sync the skill?", undoable: false } as const;
+      const missed = yield* refusal(
+        runs.record({
+          ...repeated,
+          threadId: reviewer,
+          source: "agent",
+          consequence: CONSEQUENCE,
+        }),
+      );
+      expect(missed.message).toContain(wrong[0]!.decisionId);
+      for (const [index, { decisionId, question }] of wrong.entries()) {
+        // The first time, something else changed that the check hasn't seen.
+        const isSeen = index > 0;
+        yield* saveCovers(isSeen ? yield* covers : "older");
+        const { decision } = yield* correct(reviewer, decisionId);
+        // Its own correction is nothing new to check.
+        expect(yield* savedCovers).toBe(isSeen ? yield* covers : "older");
+        expect(decision).toMatchObject({
+          question,
+          kind: "decision",
+          source: "reviewer",
+          header: "",
+          undoable: false,
+          answer: null,
+          answeredAt: null,
+        });
+        expect(isPermission(decision)).toBe(false);
+        expect(isAnswerRequired(decision)).toBe(true);
+        const weaken = {
+          threadId: single,
+          source: "agent",
+          id: decisionId,
+          undoable: true,
+        } as const;
+        expect((yield* refusal(runs.record(weaken))).reason).toBe("invalid");
+      }
+      expect((yield* runs.decisions(id)).filter(isPermission)).toEqual([
+        fine,
+        expect.objectContaining({ decisionId: told.decisionId, answer: "keep" }),
+      ]);
+    }),
+  ),
+);
+
+it.effect("the independent check changes no decision that others could weaken again", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { single, reviewer, runId: id } = yield* withTeam(kit);
+      const { decision } = yield* runs.record({ ...complete, threadId: single, source: "agent" });
+      const label = { source: "agent", threadId: reviewer, undoable: false } as const;
+      const said = { consequence: CONSEQUENCE, confidence: "high" } as const;
+      const { decision: oneWay } = yield* runs.record({
+        ...complete,
+        ...label,
+        ...said,
+        threadId: single,
+        question: "Drop the old column?",
+      });
+      const saved = yield* runs.decisions(id);
+      for (const { decisionId } of [decision, oneWay]) {
+        for (const change of [
+          { ...label, ...said },
+          { ...label, choice: "Luxon", ...said },
+        ]) {
+          const refused = yield* refusal(runs.record({ ...change, id: decisionId }));
+          expect(refused).toMatchObject({ reason: "invalid" });
+          expect(refused.message).toContain("finding of its own");
+        }
+      }
+      expect(yield* runs.decisions(id)).toEqual(saved);
+
+      // Another agent can't touch a finding of its own.
+      const { decision: found } = yield* runs.record({
+        ...complete,
+        ...label,
+        ...said,
+        question: "Can the date library be replaced later?",
+      });
+      const weaken = { threadId: single, source: "agent", undoable: true } as const;
+      const weakened = yield* refusal(runs.record({ ...weaken, id: found.decisionId }));
+      expect(weakened.reason).toBe("invalid");
+      expect((yield* runs.decisions(id)).filter(isAnswerRequired)).toEqual([oneWay, found]);
+    }),
+  ),
+);
+
+it.effect("a permission that the user allowed stays as they saw it", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId, source: "agent" } as const;
+      const { decision } = yield* runs.record({ ...agent, ...step });
+      yield* kit.setDecision(decision.decisionId, { answer: "keep" });
+      const saved = yield* runs.decisions(id);
+      for (const input of [
+        { choice: "rm -rf" },
+        { undoable: false },
+        { kind: "decision" },
+      ] as const) {
+        const again = yield* runs.record({ ...agent, id: decision.decisionId, ...input });
+        expect(again.outcome).toBe("answered");
+      }
+      expect(yield* runs.decisions(id)).toEqual(saved);
     }),
   ),
 );

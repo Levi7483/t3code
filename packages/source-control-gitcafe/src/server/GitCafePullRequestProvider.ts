@@ -19,6 +19,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeHosts from "./gitCafeHosts.ts";
@@ -649,7 +650,7 @@ export const make = Effect.gen(function* () {
           : { expectedRevision: stack.revision, requestId: yield* randomUuidV4 },
       },
       StackOutcome,
-    );
+    ).pipe(WriteGate.gated);
     if (FAILED_STACK_STATES.has(outcome.state))
       return yield* failure(operation, `GitCafe's stack operation ${outcome.state}.`);
   });
@@ -794,7 +795,7 @@ export const make = Effect.gen(function* () {
         },
       },
       MergeOutcome,
-    );
+    ).pipe(WriteGate.gated);
     if (outcome.state === "failed")
       return yield* failure("merge", outcome.reason ?? "GitCafe could not merge the pull request.");
   });

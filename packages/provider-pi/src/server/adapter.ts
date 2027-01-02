@@ -1,4 +1,5 @@
 import { LISTENER_OWNER_ENV, listenerOwner } from "@t3tools/provider-core/server/listenerOwner";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
@@ -2151,6 +2152,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           turn?.turnInput.threadId ?? state?.providerThread.appThreadId ?? input.threadId;
         const providerThreadId = state?.providerThread.id ?? null;
         const providerTurnId = turn?.providerTurn.id ?? null;
+        const askUser =
+          method === "select" && turn !== null
+            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
+            : undefined;
+        const questions =
+          method === "confirm"
+            ? []
+            : [askUser?.question ?? piQuestion(nativeRequestId, method, title, event)];
         const runtimeRequest: OrchestrationV2RuntimeRequest = {
           id: requestId,
           nodeId,
@@ -2161,6 +2170,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           responseCapability: { type: "live", providerSessionId: input.providerSessionId },
           createdAt,
           resolvedAt: null,
+          // One that expires by itself has no time for a coordinator.
+          ...(method === "confirm" || expiresAt !== null
+            ? {}
+            : askedOf([...questions, ...(askUser?.askedTogether ?? [])])),
         };
         const node: OrchestrationV2ExecutionNode = {
           id: nodeId,
@@ -2195,10 +2208,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           completedAt: null,
           updatedAt: createdAt,
         };
-        const askUser =
-          method === "select" && turn !== null
-            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
-            : undefined;
         const turnItem: OrchestrationV2TurnItem =
           method === "confirm"
             ? {
@@ -2212,7 +2221,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ...itemBase,
                 type: "user_input_request",
                 requestId,
-                questions: [askUser?.question ?? piQuestion(nativeRequestId, method, title, event)],
+                questions,
               };
         const pending: PendingPiPrompt = {
           nativeRequestId,
@@ -5887,7 +5896,12 @@ function piAskUserSingleSelectQuestion(
   event: PiRpcRecord,
   toolArgs: ReadonlyMap<string, unknown>,
 ):
-  | { question: OrchestrationV2UserInputQuestion; customAnswerRoute: PiCustomAnswerRoute }
+  | {
+      question: OrchestrationV2UserInputQuestion;
+      customAnswerRoute: PiCustomAnswerRoute;
+      /** All questions of the tool call, which Pi shows one after another. */
+      askedTogether: ReadonlyArray<Pick<OrchestrationV2UserInputQuestion, "header" | "question">>;
+    }
   | undefined {
   const lines = event["options"];
   if (!Array.isArray(lines) || lines.length < 2) return undefined;
@@ -5926,6 +5940,13 @@ function piAskUserSingleSelectQuestion(
             };
           }),
         },
+        askedTogether: questions.map((other) => {
+          const decoded = rpivDecoded(other, Predicate.isObject);
+          return {
+            header: rpivField(decoded, "header") ?? "",
+            question: rpivField(decoded, "question") ?? "",
+          };
+        }),
         // The follow-up repeats the option lines; only its trailing instruction is localized.
         customAnswerRoute: {
           optionLines,

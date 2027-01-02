@@ -10,6 +10,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -606,6 +607,9 @@ export const make = Effect.gen(function* () {
                   }),
                 ),
               );
+            yield* WriteGate.askBefore("request").pipe(
+              Effect.mapError((cause) => new GitHubApiRequestError({ ...context, cause })),
+            );
             // One deadline covers the headers and the body: a host that answers headers and then
             // stalls must not hold a shared slot for undici's own five-minute body timeout.
             const answer = yield* send(

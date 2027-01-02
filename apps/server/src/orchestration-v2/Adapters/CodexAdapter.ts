@@ -102,6 +102,7 @@ import {
   codexMcpToolApprovalKey,
   CodexSettings,
 } from "@t3tools/contracts/settings";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { userTextOfExpandedCitations } from "@t3tools/shared/assistantCitations";
 import { matchSkillMentions, SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
@@ -6440,6 +6441,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 : { type: "live", providerSessionId },
             createdAt,
             resolvedAt: null,
+            ...askedOf(questions),
           };
           const turnItem: OrchestrationV2TurnItem = {
             id: turnItemId,

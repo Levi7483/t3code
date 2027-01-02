@@ -27,12 +27,12 @@ const RunRecordTool = Tool.make("initiative_run_record", {
     InitiativeRunStore.InitiativeRunStore,
   ],
   description:
-    "Save a decision you made for the user during this initiative's autonomous run, for the interview at its end. A new decision needs question, choice, reason, confidence and undoable. Saving the same question again updates it. Leave out what should stay.",
+    "Save a decision you made for the user during this initiative's autonomous run, for the interview at its end. A new decision needs question, choice, reason, confidence and undoable, and a one-way door also consequence. Saving the same question again updates it. Leave out what should stay.",
   parameters: Schema.Struct({
     id: described(InitiativeRunDecisionId, "A saved decision to change."),
     kind: described(
-      Schema.Literals(["decision", "left-for-you"]),
-      "left-for-you is something only the user can do; it needs only question. Defaults to decision.",
+      Schema.Literals(["decision", "permission", "left-for-you"]),
+      "permission is one step that can be undone, which you prepared but aren't allowed to do: the step as question, what is prepared and where as choice, reason, and undoable true. left-for-you is something only the user can do; it needs only question. Defaults to decision.",
     ),
     question: described(Schema.String, "What had to be decided, at most 1,000 characters."),
     options: described(Schema.Array(InitiativeRunOption), "What you chose from, at most 10."),
@@ -44,9 +44,17 @@ const RunRecordTool = Tool.make("initiative_run_record", {
       Schema.Boolean,
       "true for a two-way door: reversible later at little cost. false if you can't tell.",
     ),
+    consequence: described(
+      Schema.String,
+      "With undoable false: what exactly can't be undone later, or only at high cost, and for whom.",
+    ),
+    group: described(
+      Schema.String,
+      "permission: one name for steps that serve one purpose, at most 300 characters. The user can allow them together.",
+    ),
     important: described(
       Schema.Boolean,
-      "false for a small two-way door you are sure of, listed apart.",
+      "false for a small two-way door you are sure of, listed last.",
     ),
     tasks: described(
       Schema.Array(InitiativeTaskId),

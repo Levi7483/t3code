@@ -79,7 +79,7 @@ const readOwnWork = Effect.fnUntraced(function* (
     runIds: new Set(runs.map((run) => run.id)),
     backgroundTasks,
     archived: shell.archivedAt !== null,
-    hasOpenRequest: shell.pendingRuntimeRequest !== null,
+    hasOpenRequest: shell.pendingRuntimeRequest !== null || shell.asksCoordinator === true,
   };
 });
 

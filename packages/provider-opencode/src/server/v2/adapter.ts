@@ -71,6 +71,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
@@ -3736,6 +3737,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         responseCapability: { type: "live", providerSessionId: input.providerSessionId },
         createdAt: now,
         resolvedAt: null,
+        ...(body.type === "approval_request" ? {} : askedOf(body.questions)),
       };
       const node: OrchestrationV2ExecutionNode = {
         id: nodeId,

@@ -20,6 +20,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { firstNonEmptyLine } from "@t3tools/source-control-core/server/discovery";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
 import * as ForgejoCli from "./ForgejoCli.ts";
@@ -1557,15 +1558,21 @@ it.effect("handles fj mutation statuses without retrying failures or reading abs
       let writes = 0;
       yield* Effect.gen(function* () {
         const cli = yield* ForgejoCli.make;
-        const result = yield* cli
-          .api({
-            cwd: "/repo",
-            repository: "https://forgejo.local/maria/project",
-            path: "repos/maria/project/issues/42/comments",
-            method: "POST",
-            body: { body: "only once" },
-          })
-          .pipe(Effect.result);
+        const send = cli.api({
+          cwd: "/repo",
+          repository: "https://forgejo.local/maria/project",
+          path: "repos/maria/project/issues/42/comments",
+          method: "POST",
+          body: { body: "only once" },
+        });
+        const gate = { ask: Effect.succeed(false), at: null };
+        const stopped = yield* send.pipe(
+          WriteGate.gated,
+          Effect.provideService(WriteGate.WriteGate, gate),
+          Effect.flip,
+        );
+        assert.include(stopped.detail, "may no longer");
+        const result = yield* Effect.result(send);
         assert.strictEqual(result._tag, status < 300 ? "Success" : "Failure");
         if (result._tag === "Success") assert.strictEqual(result.success.stdout, "");
         if (result._tag === "Failure") {

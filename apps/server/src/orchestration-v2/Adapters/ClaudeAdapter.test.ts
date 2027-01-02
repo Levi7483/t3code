@@ -3142,7 +3142,25 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         ],
       },
     },
-  ])("closes $card card when Claude withdraws its request", ({ toolName, toolInput }) =>
+    {
+      card: "a question for the coordinator",
+      toolName: "AskUserQuestion",
+      toolInput: {
+        questions: [
+          {
+            header: "File",
+            question: "For the coordinator: does another task change row.tsx too?",
+            options: [
+              { label: "Yes", description: "I wait." },
+              { label: "No", description: "I go on." },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+      askedOf: "coordinator",
+    },
+  ])("closes $card card when Claude withdraws its request", ({ toolName, toolInput, askedOf }) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
       yield* h.startTurn("Run the probe.");
@@ -3153,6 +3171,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         .pipe(Effect.forkScoped);
       const pending = yield* h.harness.awaitRequest();
       assert.equal(pending.status, "pending");
+      assert.equal(pending.askedOf, askedOf);
 
       withdrawal.abort();
       yield* h.claude.emit(F.result({ result: "Done.", userMessageUuid: h.claude.promptUuid(0) }));

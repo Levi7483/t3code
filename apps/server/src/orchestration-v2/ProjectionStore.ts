@@ -2032,6 +2032,7 @@ type ShellThreadRow = {
   readonly blocking_run_background_wake: number;
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
+  readonly asks_coordinator: 0 | 1;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
@@ -2769,7 +2770,7 @@ export function threadShellFromProjection(
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
     projection.runtimeRequests
-      .filter((request) => request.status === "pending")
+      .filter((request) => request.status === "pending" && request.askedOf !== "coordinator")
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
@@ -2934,6 +2935,11 @@ export function threadShellFromProjection(
       providerSession?.lastError ?? null,
     ),
     pendingRuntimeRequest,
+    ...(projection.runtimeRequests.some(
+      (request) => request.status === "pending" && request.askedOf === "coordinator",
+    )
+      ? { asksCoordinator: true as const }
+      : {}),
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
@@ -3145,6 +3151,7 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly asksCoordinator: boolean;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -3246,6 +3253,7 @@ function shellFromState(input: {
     lastErrorCode: input.state.lastErrorCode,
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
+    ...(input.state.asksCoordinator ? { asksCoordinator: true as const } : {}),
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
@@ -14058,10 +14066,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
+                  AND CASE WHEN json_valid(request.payload_json)
+                    THEN json_extract(request.payload_json, '$.askedOf') END IS NOT 'coordinator'
                 ORDER BY (request.kind = 'user_input') ASC,
                   request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1
               ) AS pending_request_payload_json,
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id
+                  AND request.status = 'pending' AND json_valid(request.payload_json)
+                  AND json_extract(request.payload_json, '$.askedOf') = 'coordinator'
+              ) AS asks_coordinator,
               (
                 SELECT secret.payload_json
                 -- Keep runs outermost and read only live items, so a running run's settled
@@ -15033,6 +15049,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          asksCoordinator: row.asks_coordinator === 1,
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null

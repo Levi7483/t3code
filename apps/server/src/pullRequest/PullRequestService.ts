@@ -124,6 +124,7 @@ import {
   type ProviderRepositoryRef,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import type { PullRequestCaller } from "./PullRequestCaller.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
@@ -346,7 +347,7 @@ export class PullRequestService extends Context.Service<
     readonly runAction: (
       input: PullRequestActionInput,
       caller: PullRequestCaller,
-      directOnly?: DirectMerge,
+      directOnly?: InstructedMerge,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
@@ -429,6 +430,17 @@ const VERDICT_LABELS: Record<PullRequestReviewVerdict, string> = {
   approve: "approve",
   "request-changes": "request changes on",
 };
+
+/** One that the user told an agent to do. `claim` uses up what they said. */
+export interface InstructedMerge extends DirectMerge {
+  readonly claim: Effect.Effect<boolean>;
+}
+
+/** The policy knows why, and that is what the caller gets. */
+const NO_LONGER_ALLOWED = new PullRequestOperationError({
+  operation: "runAction",
+  detail: "Nothing was changed. This is no longer allowed.",
+});
 
 const ACTION_ACCESS_REFUSALS: Record<PullRequestAction, string> = {
   merge: "You need write access on this repository to merge.",
@@ -2853,6 +2865,9 @@ const make = Effect.gen(function* () {
         api.getChangeRequestStack?.({ ...ref, includeDetails: false }) ?? Effect.succeed(null)
       ).pipe(Effect.mapError(toPullRequestError("stack")), Effect.map(toStack)),
       landsLayersBelow: api.capabilities.stacks === true && api.capabilities.stackActions !== true,
+      hasAutoMerge: api.capabilities.actions.includes("disable-auto-merge"),
+      undo: (action) =>
+        runActionAndInvalidate({ projectId, host, repository, number, action }, { kind: "server" }),
     };
   };
 
@@ -2928,7 +2943,7 @@ const make = Effect.gen(function* () {
   const runAction = (
     input: PullRequestActionInput,
     caller: PullRequestCaller,
-    directOnly?: DirectMerge,
+    directOnly?: InstructedMerge,
     selected?: SupportedProject,
   ): Effect.Effect<ActionOutcome, PullRequestError> =>
     (selected ? Effect.succeed(selected) : requireProject(input)).pipe(
@@ -3004,7 +3019,8 @@ const make = Effect.gen(function* () {
             }),
           );
         }
-        const act = (checkedHead: string | undefined) =>
+        const isGated = input.action === "merge" || input.action === "enable-auto-merge";
+        const act = (checkedHead: string | undefined, maySend: Effect.Effect<boolean>) =>
           viewerPermissionsOf(project, input, "runAction", input.action === "update-branch").pipe(
             Effect.flatMap((viewer): Effect.Effect<ActionOutcome, PullRequestError> => {
               const stackRebase =
@@ -3074,6 +3090,16 @@ const make = Effect.gen(function* () {
                   expectedHeadSha,
                   removeAgentCreditsOnMerge,
                 })),
+                Effect.tap(() =>
+                  // A merge asks where its request leaves.
+                  isGated
+                    ? Effect.void
+                    : Effect.filterOrFail(
+                        maySend,
+                        (isAllowed) => isAllowed,
+                        () => NO_LONGER_ALLOWED,
+                      ),
+                ),
                 Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
                   project.api
                     .runAction({
@@ -3099,6 +3125,10 @@ const make = Effect.gen(function* () {
                         : { updateMethod: input.updateMethod }),
                     })
                     .pipe(
+                      Effect.provideService(WriteGate.WriteGate, {
+                        ask: isGated ? maySend : Effect.succeed(true),
+                        at: null,
+                      }),
                       Effect.ensuring(
                         input.stackNumber === undefined
                           ? Effect.void
@@ -3136,6 +3166,7 @@ const make = Effect.gen(function* () {
             confirmedDecisions: input.confirmedDecisions,
             stackNumbers: input.expectedStackHeads?.map(({ number }) => number),
             operation: "runAction",
+            claim: directOnly?.claim,
           },
           act,
         );

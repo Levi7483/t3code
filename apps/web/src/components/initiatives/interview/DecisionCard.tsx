@@ -22,6 +22,7 @@ import {
   type InitiativeRunDecision,
   type InitiativeRunDecisionId,
   type InitiativeRunPullRequest,
+  splitConsequence,
 } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
@@ -146,7 +147,11 @@ export function DecisionCard({
   const m = useMessages();
   const headingId = useId();
   const placeId = useId();
-  const { kind, question, reason, evidence, confidence } = decision;
+  const { kind, question, evidence, confidence } = decision;
+  // `DecisionOutcome` has the rest of it.
+  const reason = isOneWayDoor(decision)
+    ? splitConsequence(decision.reason).reason
+    : decision.reason;
   const isDecision = kind === "decision";
   const isFromReviewer = decision.source === "reviewer";
   const otherOptions = otherOptionsOf(decision);
@@ -244,7 +249,15 @@ export function DecisionCard({
             )}
           </p>
         ) : decision.answer === "keep" ? (
-          <p>{isOneWayDoor(decision) ? <T>You approved this.</T> : <T>You kept this.</T>}</p>
+          <p>
+            {decision.awaitsPermission === true ? (
+              <T>You allowed this.</T>
+            ) : isOneWayDoor(decision) ? (
+              <T>You approved this.</T>
+            ) : (
+              <T>You kept this.</T>
+            )}
+          </p>
         ) : decision.answer === "change" &&
           decision.answerText !== null &&
           decision.answerText !== decision.changedTo ? (
@@ -252,7 +265,7 @@ export function DecisionCard({
             <UserText>{decision.answerText}</UserText>
           </Fact>
         ) : null}
-        {touched.length === 0 || showsEffect ? null : (
+        {touched.length === 0 || showsEffect || decision.awaitsPermission === true ? null : (
           <Fact label={<T>Pull requests it may affect</T>}>
             <PullRequestNames shown={touched} all={pullRequests} />
           </Fact>

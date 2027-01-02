@@ -111,6 +111,7 @@ import {
   type ProviderRepositoryRef,
   tailLogLines,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class GitLabMergeRequestReadError extends Schema.TaggedError<GitLabMergeRequestReadError>()(
   "GitLabMergeRequestReadError",
@@ -1116,8 +1117,8 @@ export const make = Effect.gen(function* () {
     readonly headers?: ReadonlyArray<string>;
     readonly maxOutputBytes?: number;
     readonly timeoutMs?: number;
-  }) =>
-    gitlab.execute({
+  }) => {
+    const call = gitlab.execute({
       cwd: input.cwd,
       host: input.host,
       args: [
@@ -1134,6 +1135,9 @@ export const make = Effect.gen(function* () {
       ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
     });
+    // A GraphQL read is a POST too, so a mutation marks itself.
+    return input.method === undefined || input.path === "graphql" ? call : WriteGate.gated(call);
+  };
 
   const listPage = (input: {
     readonly cwd: string;
@@ -1984,6 +1988,7 @@ export const make = Effect.gen(function* () {
     readonly variables: Record<string, unknown>;
   }) =>
     graphqlRead({ ...input, decode: decodeMutationErrorsJson }).pipe(
+      WriteGate.gated,
       Effect.flatMap((reasons) =>
         reasons.length === 0
           ? Effect.void
@@ -3072,7 +3077,7 @@ export const make = Effect.gen(function* () {
               }
             }
             // A rebase changes the source SHA, so wait for it before reading the merge guard.
-            yield* executeMr("rebase");
+            yield* WriteGate.gated(executeMr("rebase"));
           }
           const refs = yield* getDiffRefs(input);
           // After a rebase, the head checked above is replaced by its rebased commits.
@@ -3107,7 +3112,7 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        const executed = executeMr(subcommand!, ...flags);
+        const executed = WriteGate.gated(executeMr(subcommand!, ...flags));
         yield* input.action === "merge" && input.mergeTrainsEnabled !== true
           ? executed.pipe(
               Effect.catchTags({

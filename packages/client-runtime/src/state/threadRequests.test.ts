@@ -28,6 +28,7 @@ import {
   createChildThreadApprovalsAtom,
   type PendingThreadRequests,
   derivePendingThreadRequests,
+  requestsForUser,
   approvalTextParts,
   declinePendingApprovals,
   sendApprovalFeedback,
@@ -329,6 +330,32 @@ describe("pending v2 questions", () => {
         ],
       },
     ]);
+  });
+
+  it("marks a question for the coordinator, and leaves it out of what the user is asked", () => {
+    const requests = derivePendingThreadRequests({
+      ...projection,
+      runtimeRequests: projection.runtimeRequests.map((request) => ({
+        ...request,
+        askedOf: "coordinator" as const,
+      })),
+    });
+    expect(requests.userInputs).toMatchObject([{ requestId, asksCoordinator: true }]);
+    expect(requestsForUser(requests).userInputs).toEqual([]);
+  });
+
+  it("shows the user's question before one that the coordinator has", () => {
+    const [request] = projection.runtimeRequests;
+    const [item] = projection.turnItems;
+    const later = RuntimeRequestId.make("later");
+    const { userInputs } = derivePendingThreadRequests({
+      runtimeRequests: [
+        { ...request!, askedOf: "coordinator" },
+        { ...request!, id: later },
+      ],
+      turnItems: [item!, { ...(item as QuestionItem), requestId: later }],
+    });
+    expect(userInputs.map((input) => input.requestId)).toEqual([later, requestId]);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   idleCompactionOf,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
@@ -74,6 +75,10 @@ type Role = "coordinator" | "worker";
 export const answeredAs = (role: Role, isSupervised: boolean): Role =>
   isSupervised ? "coordinator" : role;
 
+/** An answer to this question resolves it by itself, so one that is a message was to another. */
+const answersOtherRequest = ({ id }: OrchestrationV2ConversationMessage) =>
+  /^(async-answer|approval-feedback):/.test(id);
+
 /**
  * Whether the thread went on after the turn that asked this, or that turn is gone. Workers'
  * reports keep starting a coordinator's turns, so there only the user's message counts, and any
@@ -84,6 +89,8 @@ export const isOvertaken = (
   runs: Runs,
   messages: Messages,
   role: Role,
+  /** Whoever gets a question that the coordinator had first hasn't always seen later turns. */
+  askedOf?: OrchestrationV2RuntimeRequest["askedOf"],
 ) =>
   asking === null ||
   asking.status === "rolled_back" ||
@@ -93,8 +100,13 @@ export const isOvertaken = (
       // It can still be removed, and nothing would find the question again.
       run.status !== "queued" &&
       !neverStarted(run) &&
-      (role === "worker" ||
-        messages.some((message) => message.runId === run.id && someoneWrote(message, run, role))),
+      ((role === "worker" && askedOf === undefined) ||
+        messages.some(
+          (message) =>
+            message.runId === run.id &&
+            !(askedOf !== undefined && answersOtherRequest(message)) &&
+            someoneWrote(message, run, askedOf === "coordinator" ? "worker" : role),
+        )),
   );
 
 /**

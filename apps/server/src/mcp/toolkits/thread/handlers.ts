@@ -375,7 +375,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_pending_request: McpToolAccess.afterForwarding(
     McpToolAccess.either(
-      (input) => input.action !== "respond",
+      (input) => input.action === "list" || input.action === "read",
       McpToolAccess.reads((input) =>
         Effect.gen(function* () {
           if (input.action === "list") {
@@ -397,6 +397,27 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         (input) =>
           Effect.gen(function* () {
             const requestId = yield* required(input.requestId, "requestId");
+            if (input.action === "ask_user") {
+              const { threads, projection, request } = yield* readQuestion({
+                threadId: input.threadId,
+                requestId,
+              });
+              if (request.askedOf !== "coordinator") {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "The user already sees this question, so there is nothing to pass on.",
+                });
+              }
+              const { sequence } = yield* threads
+                .dispatch({
+                  type: "runtime-request.ask-user",
+                  commandId: yield* newCommandId(),
+                  threadId: projection.thread.id,
+                  requestId,
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence };
+            }
             const answers = yield* required(input.answers, "answers");
             const scope = yield* McpInvocationContext.McpInvocationContext;
             const answeredBy = McpInvocationContext.callerThread(scope);

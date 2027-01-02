@@ -37,6 +37,7 @@ import {
   type AzureDevOpsRepositoryLocation,
 } from "./azureDevOpsPullRequestJson.ts";
 import type { ProviderListCursor } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class AzureDevOpsPullRequestReadError extends Schema.TaggedError<AzureDevOpsPullRequestReadError>()(
   "AzureDevOpsPullRequestReadError",
@@ -677,7 +678,7 @@ export const make = Effect.gen(function* () {
           "--in-file",
           request,
         ],
-      });
+      }).pipe(WriteGate.gated);
     },
     Effect.scoped,
   );
@@ -984,7 +985,7 @@ export const make = Effect.gen(function* () {
         const result =
           rebased !== undefined && action === "merge"
             ? rebased
-            : yield* update(actionArgs(action, rebases ? undefined : mergeMethod));
+            : yield* WriteGate.gated(update(actionArgs(action, rebases ? undefined : mergeMethod)));
         // Both print the pull request they left, in the shape `pr show` prints.
         const decoded = decodePullRequestJson(result.stdout.trim());
         return Result.isSuccess(decoded) ? (decoded.success ?? undefined) : undefined;

@@ -18,6 +18,7 @@ import {
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -573,15 +574,17 @@ export const make = Effect.gen(function* () {
       withVersion(
         target,
         ({ version }) =>
-          api.json(
-            {
-              operation: "runAction",
-              method: "POST",
-              path: `${target.path}/${route}`,
-              body: { version, ...body },
-            },
-            PullRequest,
-          ),
+          api
+            .json(
+              {
+                operation: "runAction",
+                method: "POST",
+                path: `${target.path}/${route}`,
+                body: { version, ...body },
+              },
+              PullRequest,
+            )
+            .pipe(WriteGate.gated),
         input.expectedHeadSha,
       );
     const summary = Effect.map((pullRequest: PullRequest) =>

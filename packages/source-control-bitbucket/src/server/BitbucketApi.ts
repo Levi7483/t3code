@@ -48,6 +48,7 @@ import { readSourceControlHostSettings } from "@t3tools/source-control-core/shar
 
 import * as BitbucketClient from "../shared/definition.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 const DEFAULT_API_BASE_URL = "https://api.bitbucket.org/2.0";
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -1059,7 +1060,8 @@ export const make = Effect.gen(function* () {
       input.body === undefined
         ? base
         : base.pipe(HttpClientRequest.bodyText(input.body, "application/json"));
-    return httpClient.execute(withAuth(withBody, credential)).pipe(
+    return WriteGate.askBefore("request").pipe(
+      Effect.andThen(httpClient.execute(withAuth(withBody, credential))),
       Effect.mapError((cause) => new BitbucketRequestError({ operation: "request", cause })),
       Effect.flatMap((response) => {
         const location = response.headers.location;

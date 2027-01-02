@@ -9,6 +9,7 @@ import type {
   Todo as OpenCodeTodo,
   ToolPart,
 } from "@opencode-ai/sdk/v2";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { getModelSelectionStringOptionValue, trimMessageText } from "@t3tools/shared/model";
@@ -2638,6 +2639,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             },
             createdAt: now,
             resolvedAt: null,
+            ...(pending.question === undefined ? {} : askedOf(requestQuestions(pending.question))),
           };
           state.runtimeRequests.set(String(requestId), runtimeRequest);
           yield* emitProviderEvent({

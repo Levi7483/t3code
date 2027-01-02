@@ -22,6 +22,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as OriginCli from "./OriginCli.ts";
 import {
@@ -925,7 +926,7 @@ export const make = Effect.gen(function* () {
               Effect.andThen(
                 write(input, "runAction", "POST", `${path}/merge`, {
                   mergeMethod: input.mergeMethod === "squash" ? "squash" : "merge",
-                }),
+                }).pipe(WriteGate.gated),
               ),
             );
           case "close":

@@ -10,6 +10,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import {
   type PendingThreadRequests,
+  requestsForUser,
   type ThreadPendingApproval,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -128,7 +129,8 @@ const askingRequestsAtom = (
       const others: Array<EnvironmentThreadShell> = [];
       for (const thread of threads) {
         const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-        const pending = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
+        const loaded = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
+        const pending = loaded === null ? null : requestsForUser(loaded);
         const keyOf = (requestId: RuntimeRequestId) =>
           requestResponseKey(thread.environmentId, thread.id, requestId);
         const requests = visibleRequests(pending, thread.environmentId, thread.id, (key) =>

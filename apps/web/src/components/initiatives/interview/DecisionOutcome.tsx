@@ -1,5 +1,5 @@
 import { isOneWayDoor } from "@t3tools/client-runtime/initiative-interview";
-import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import { type InitiativeRunDecision, splitConsequence } from "@t3tools/contracts/initiativeRun";
 import { T } from "gt-react";
 import type { ReactNode } from "react";
 
@@ -39,15 +39,26 @@ export function DecisionOutcome({
   readonly decision: Pick<
     InitiativeRunDecision,
     "kind" | "choice" | "undoable" | "changedTo" | "reworkState"
-  >;
+  > &
+    Partial<Pick<InitiativeRunDecision, "reason" | "awaitsPermission">>;
   /** More about the agent's choice. */
   readonly children?: ReactNode;
 }) {
   const { kind, choice } = decision;
+  const { consequence } = splitConsequence(decision.reason ?? null);
   return (
     <>
+      {consequence === null || !isOneWayDoor(decision) ? null : (
+        <Fact label={<T>Can't be undone later</T>}>
+          <UserText>{consequence}</UserText>
+        </Fact>
+      )}
       {choice !== null ? (
-        <Fact label={<T>The agent chose</T>}>
+        <Fact
+          label={
+            decision.awaitsPermission === true ? <T>What is prepared</T> : <T>The agent chose</T>
+          }
+        >
           <UserText>{choice}</UserText>
         </Fact>
       ) : kind === "decision" ? (

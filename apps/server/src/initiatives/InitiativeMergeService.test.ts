@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
@@ -14,6 +15,10 @@ import * as Fiber from "effect/Fiber";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
+import {
+  type HeldPullRequestKit,
+  withHeldPullRequests,
+} from "../../testkit/HeldPullRequestHarness.ts";
 import { fileDatabase } from "../../testkit/InitiativeLinearHarness.ts";
 import { type InitiativeRunKit, runId, withRuns } from "../../testkit/InitiativeRunHarness.ts";
 import * as service from "./InitiativeMergeService.ts";
@@ -27,6 +32,7 @@ const named = (number: number, expectedBaseBranch = "main") => ({
 });
 const first = named(1);
 const caller = { kind: "thread", threadId: ThreadId.make("team") } as const;
+const at = "2030-01-01T00:00:00Z";
 const epoch = Date.parse("2030-01-02T00:00:00Z");
 const ready = (number: number): InstructedMergeRead => ({
   number,
@@ -93,7 +99,8 @@ const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<t
             operation: "runAction",
             detail: "Missing merge permission.",
           });
-        if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!))) return yield* failure;
+        if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!)) || !(yield* guard.claim))
+          return yield* failure;
         f.sent.push(input.number);
         yield* f.after;
         if (f.lost) return yield* failure;
@@ -185,7 +192,7 @@ const setup = Effect.fn("setup")(function* (kit: InitiativeRunKit) {
     kit.runs
       .open({ runId: runId("team-run"), initiativeId, goal: "Ship it", supervised })
       .pipe(Effect.orDie, Effect.asVoid);
-  return { say, status, replyTo, startAutonomousRun };
+  return { say, status, replyTo, startAutonomousRun, initiativeId };
 });
 const fixture = Effect.fn("fixture")(function* (kit: InitiativeRunKit) {
   const messages = yield* setup(kit);
@@ -871,4 +878,253 @@ it.effect(
         expect(scans).toBe(1);
       }),
     ),
+);
+
+/** An instruction for #1, which has the work of the released #12, and for #2. */
+const withInstructed = <A, E, R>(
+  body: (kit: {
+    readonly host: HeldPullRequestKit["host"];
+    readonly runId: InitiativeRunId;
+    readonly say: (text: string, id: string) => Effect.Effect<void>;
+    readonly questions: Effect.Effect<ReadonlyArray<string>>;
+    /** A one-way door comes up for #12, and is answered but not finished. */
+    readonly decide: Effect.Effect<void>;
+    readonly merge: Effect.Effect<ReadonlyArray<{ status: string; reason: string }>>;
+    readonly claims: Effect.Effect<ReadonlyArray<unknown>>;
+    /** The user finished the interview, so #12 is released and ready again. */
+    readonly finish: Effect.Effect<void>;
+    /** The user finished the interview and answered nothing in it. */
+    readonly finishUnanswered: Effect.Effect<void>;
+  }) => Effect.Effect<A, E, R>,
+  /** Go on right before the last look at a merge, and right after, when it is about to be claimed. */
+  claiming: {
+    readonly before?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
+    readonly after?: (
+      decide: Effect.Effect<void>,
+      late: Record<"a pause" | "an important two-way decision", Effect.Effect<void>>,
+    ) => Effect.Effect<void>;
+    readonly isApart?: boolean;
+    /** #1 is a released pull request of the run itself. */
+    readonly isOwn?: boolean;
+  } = {},
+) =>
+  TestClock.setTime(epoch).pipe(
+    Effect.andThen(
+      withHeldPullRequests((kit) =>
+        Effect.gen(function* () {
+          const { say, initiativeId } = yield* setup(kit);
+          // `setup` moved the project to a folder that doesn't exist, where T3 can't ask Git.
+          const { workspaceRoot } = kit.project;
+          yield* kit.sql`UPDATE projection_projects SET workspace_root = ${workspaceRoot}`;
+          kit.outside.origins.set(workspaceRoot, "github.com/acme/web");
+          const id = runId("team-run");
+          yield* kit.runs.open({ runId: id, initiativeId, goal: "Ship it", defaultBranch: "main" });
+          yield* kit.runs.move({ runId: id, from: ["first-questions"], to: "running" });
+          yield* kit.repository.branch("feature-12");
+          yield* kit.repository.branch("feature-1", claiming.isApart ? "main" : "feature-12");
+          yield* kit.repository.branch("feature-2");
+          for (const number of [12, 1, 2]) yield* kit.hosted(number);
+          const worker = yield* kit.worker("worker", initiativeId);
+          const headSha = yield* kit.repository.headOf("feature-12");
+          const row = yield* kit.join(worker.id, 12, { headSha });
+          const own = claiming.isOwn
+            ? yield* kit.join(worker.id, 1, { headSha: yield* kit.repository.headOf("feature-1") })
+            : null;
+          yield* kit.end(id);
+          for (const released of [row!, ...(own ? [own] : [])])
+            yield* kit.runs.updatePullRequest(released, { state: "released", readyAt: at });
+          yield* say("merge #1 and #2");
+          const decide = Effect.gen(function* () {
+            const { decision } = yield* kit.decide(worker.id, { undoable: false });
+            yield* kit.setDecision(decision.decisionId, { answer: "keep" });
+          }).pipe(Effect.orDie);
+          const late = {
+            "a pause": kit.store.setPaused(initiativeId, true).pipe(Effect.orDie, Effect.asVoid),
+            "an important two-way decision": kit
+              .decide(worker.id, { question: "Which tab?", important: true, undoable: true })
+              .pipe(Effect.orDie, Effect.asVoid),
+          };
+          const merges = yield* service.make(
+            {
+              ...kit.pullRequests,
+              runAction: (input, caller, direct) =>
+                kit.pullRequests.runAction(input, caller, {
+                  ...direct!,
+                  beforeSend: (read) =>
+                    (claiming.before?.(decide) ?? Effect.void).pipe(
+                      Effect.andThen(direct!.beforeSend(read)),
+                      Effect.tap(claiming.after?.(decide, late) ?? Effect.void),
+                    ),
+                }),
+            },
+            { judgeMergeInstruction: () => Effect.die("The instruction is clear.") },
+          );
+          return yield* body({
+            host: kit.host,
+            runId: id,
+            say: (text, message) => say(text, message).pipe(Effect.orDie),
+            questions: Effect.map(kit.runs.decisions(id), (saved) =>
+              saved.flatMap(({ kind, question }) => (kind === "problem" ? question : [])),
+            ).pipe(Effect.orDie),
+            decide,
+            merge: Effect.gen(function* () {
+              const pullRequests = yield* Effect.forEach([1, 2], (number) =>
+                Effect.map(kit.repository.headOf(`feature-${number}`), (expectedHeadSha) => ({
+                  ...named(number),
+                  expectedHeadSha,
+                })),
+              );
+              return (yield* merges.merge(caller, { messageId: "m", pullRequests })).results;
+            }).pipe(Effect.orDie),
+            finish: Effect.gen(function* () {
+              for (const { decisionId, kind } of yield* kit.runs.decisions(id)) {
+                if (kind === "decision")
+                  yield* kit.runs.updateDecision(id, decisionId, { round: 0 });
+              }
+              const held = (yield* kit.row(id, 12))!;
+              yield* kit.runs.updatePullRequest(held, { state: "released", readyAt: at });
+            }).pipe(Effect.orDie),
+            finishUnanswered: kit.runs
+              .move({ runId: id, from: ["ended"], to: "finished" })
+              .pipe(Effect.orDie, Effect.asVoid),
+            claims:
+              kit.sql`SELECT number, state FROM initiative_merge_instructions ORDER BY number`.pipe(
+                Effect.orDie,
+              ),
+          });
+        }),
+      ),
+    ),
+  );
+
+it.effect("a pull request held again during the last read is refused, and the others merge", () =>
+  withInstructed(({ host, decide, merge, claims }) =>
+    Effect.gen(function* () {
+      host.beforeWrite = Effect.suspend(() => {
+        host.beforeWrite = Effect.void;
+        return decide;
+      });
+      expect(yield* merge).toMatchObject([
+        { status: "refused", reason: expect.stringContaining("This would also land #12") },
+        { status: "merged" },
+      ]);
+      expect(yield* claims).toEqual([
+        { number: 1, state: "bound" },
+        { number: 2, state: "merged" },
+      ]);
+      expect((yield* merge).map(({ status }) => status)).toEqual(["refused", "already-used"]);
+      expect(host.writes).toEqual(["merge #2"]);
+    }),
+  ),
+);
+
+it.effect.each(["before", "after"] as const)(
+  "a hold that comes just %s the last look sends nothing and leaves the instruction unused",
+  (moment) => {
+    let decided = false;
+    const once = (decide: Effect.Effect<void>) =>
+      Effect.suspend(() => {
+        if (decided) return Effect.void;
+        decided = true;
+        return decide;
+      });
+    return withInstructed(
+      ({ host, merge, claims, questions, finish }) =>
+        Effect.gen(function* () {
+          expect(yield* merge).toMatchObject([
+            { status: "refused", reason: expect.stringContaining("This would also land #12") },
+            { status: "merged" },
+          ]);
+          expect(yield* claims).toEqual([
+            { number: 1, state: "bound" },
+            { number: 2, state: "merged" },
+          ]);
+          expect(host.writes).toEqual(["merge #2"]);
+          expect(yield* questions).toEqual([]);
+          // The same instruction still counts once the interview is finished.
+          yield* finish;
+          expect((yield* merge).map(({ status }) => status)).toEqual(["merged", "already-used"]);
+          expect(host.writes).toEqual(["merge #2", "merge #1"]);
+        }),
+      { [moment]: once },
+    );
+  },
+);
+
+it.effect.each([
+  { text: "stop", statuses: ["refused", "refused"], writes: [], state: "bound" },
+  { text: null, statuses: ["merged", "merged"], writes: ["merge #1", "merge #2"], state: "merged" },
+] as const)(
+  "what the user says while T3 looks again counts for a merge that is about to be sent: $text",
+  ({ text, statuses, writes, state }) => {
+    let isLooking = false;
+    let speak: Effect.Effect<void> = Effect.void;
+    return withInstructed(
+      ({ host, merge, claims, say }) =>
+        Effect.gen(function* () {
+          if (text !== null) speak = say(text, "stop");
+          host.onRead = Effect.suspend(() => {
+            if (!isLooking) return Effect.void;
+            host.onRead = Effect.void;
+            return speak;
+          });
+          expect((yield* merge).map(({ status }) => status)).toEqual(statuses);
+          expect(host.writes).toEqual(writes);
+          expect(yield* claims).toEqual([
+            { number: 1, state },
+            { number: 2, state },
+          ]);
+        }),
+      {
+        // Neither has any work of #12, which the decision is about.
+        isApart: true,
+        after: (decide) =>
+          Effect.suspend(() => {
+            if (isLooking) return Effect.void;
+            isLooking = true;
+            return decide;
+          }),
+      },
+    );
+  },
+);
+
+it.effect.each([
+  { change: "a pause", statuses: ["refused", "refused"], writes: [], second: "bound" },
+  {
+    change: "an important two-way decision",
+    statuses: ["refused", "merged"],
+    writes: ["merge #2"],
+    second: "merged",
+  },
+] as const)(
+  "$change that comes while an instructed merge waits for its turn stops it, and the instruction stays unused",
+  ({ change, statuses, writes, second }) => {
+    let isOver = false;
+    return withInstructed(
+      ({ host, merge, claims, finishUnanswered }) =>
+        Effect.gen(function* () {
+          expect((yield* merge).map(({ status }) => status)).toEqual(statuses);
+          expect(host.writes).toEqual(writes);
+          expect(yield* claims).toEqual([
+            { number: 1, state: "bound" },
+            { number: 2, state: second },
+          ]);
+          if (change === "a pause") return;
+          // It needs no answer, so it holds nothing once the interview is finished.
+          yield* finishUnanswered;
+          expect((yield* merge).map(({ status }) => status)).toEqual(["merged", "already-used"]);
+        }),
+      {
+        isApart: true,
+        isOwn: true,
+        after: (_, late) =>
+          Effect.suspend(() => {
+            if (isOver) return Effect.void;
+            isOver = true;
+            return late[change];
+          }),
+      },
+    );
+  },
 );

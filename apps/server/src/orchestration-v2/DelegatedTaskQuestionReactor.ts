@@ -148,7 +148,11 @@ const make = Effect.gen(function* () {
             },
           );
           for (const request of child.runtimeRequests) {
-            if (request.kind !== "user_input" || request.responseCapability.type !== "live") {
+            if (
+              request.kind !== "user_input" ||
+              request.responseCapability.type !== "live" ||
+              request.askedOf !== undefined
+            ) {
               continue;
             }
             yield* wakeParent(task, request).pipe(
@@ -173,11 +177,15 @@ const make = Effect.gen(function* () {
         ) {
           return;
         }
-        // A settled task can no longer use an answer to its still-pending questions.
+        // A settled task can no longer use an answer to its still-pending questions. What a worker
+        // asks its coordinator in its last reply still needs one.
         const { runtimeRequests } = yield* projections.getThreadRecords(task.childThreadId, [
           "runtimeRequests",
         ]);
-        const questions = runtimeRequests.filter((request) => request.kind === "user_input");
+        const questions = runtimeRequests.filter(
+          ({ kind, status, askedOf }) =>
+            kind === "user_input" && !(status === "pending" && askedOf === "coordinator"),
+        );
         if (questions.length === 0) return;
         const { nodes } = yield* projections.getThreadRecords(task.childThreadId, ["nodes"], {
           nodeIds: questions.map((request) => request.nodeId),
@@ -222,6 +230,8 @@ const make = Effect.gen(function* () {
       }
       // The worker has stopped, so its result already tells the parent what it said.
       if (isPlainTextQuestionId(event.payload.id)) return;
+      // CoordinatorQuestionReactor tells it, also before one that was passed on to the user.
+      if (request.askedOf !== undefined) return;
       const {
         runs: [askingRun],
       } = yield* projections.getThreadRecords(child.id, ["runs"], {

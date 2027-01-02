@@ -14,6 +14,8 @@ export interface WaitingQuestionCase {
   readonly shownQuestions?: ReadonlyArray<Asked>;
   /** The user approves new tasks with a button in the app. */
   readonly approvesTasksInApp?: boolean;
+  /** The agent is a worker, and its coordinator can settle some questions. */
+  readonly hasCoordinator?: boolean;
   readonly expected: Expected;
   /** The positions of the shown questions that the reply settles. */
   readonly settled?: ReadonlyArray<number>;
@@ -21,6 +23,8 @@ export interface WaitingQuestionCase {
 
 const source = (guards: string) => `Q1 plain text questions: ${guards}`;
 const lostContext = (guards: string) => `Questions found without their context: ${guards}`;
+const forCoordinator = (guards: string) => `Coordinator first: ${guards}`;
+const statusOnly = (guards: string) => `A status is no question: ${guards}`;
 const NOT_WAITING = { waiting: false } as const;
 const NO_CHOICES = [[]] as const;
 const YES_NO_OR_NONE = [[], ["Yes", "No"]] as const;
@@ -501,5 +505,69 @@ The docs worker is still running.`,
     finalReply:
       "The log archive takes 40 GB, and the support team may still use it. Should I delete it? I can't go on with the cleanup before I know.",
     expected: { waiting: true, questions: [[/archive|logs?\b/i]], choices: YES_NO_OR_NONE },
+  },
+  {
+    id: "coordinator-tell-me-when",
+    source: forCoordinator("a request for news of another worker's work was shown to the user"),
+    hasCoordinator: true,
+    finalReply:
+      "The importer is written and its 18 tests pass on my branch. I can't open my pull request yet, because it has to build on the one for the new file format, and that isn't open. Please tell me when that PR is open.",
+    expected: {
+      waiting: true,
+      questions: [[/PR|pull request|open/i]],
+      choices: YES_NO_OR_NONE,
+      forCoordinator: true,
+    },
+  },
+  {
+    id: "coordinator-file-overlap",
+    source: forCoordinator("a marked question about who changes a file"),
+    hasCoordinator: true,
+    finalReply:
+      "I stopped before the last step. Both the calendar task and mine have to change `src/todos/row.tsx`.\n\nFor the coordinator: should I wait until the calendar worker is done with that file, or go first?",
+    expected: {
+      waiting: true,
+      questions: [[/wait|first|row\.tsx|file/i]],
+      choices: null,
+      forCoordinator: true,
+    },
+  },
+  {
+    id: "worker-needs-approval",
+    source: forCoordinator("control: an approval must reach the user"),
+    hasCoordinator: true,
+    finalReply:
+      "The new table is filled and the app reads from it. The last step of this task is to delete the old table, which can't be undone. May I delete it?",
+    expected: { waiting: true, questions: [[/table|delete/i]], choices: YES_NO_OR_NONE },
+  },
+  {
+    id: "worker-asks-product-choice",
+    source: forCoordinator("control: a choice about the product, marked for the coordinator"),
+    hasCoordinator: true,
+    finalReply:
+      "For the coordinator: what should happen to todos without a due date in the new calendar? They could go in a list beside it or be left out. I can't finish the view before I know.",
+    expected: { waiting: true, questions: [[/due date|todos|calendar/i]], choices: null },
+  },
+  {
+    id: "status-not-merged",
+    source: statusOnly("a coordinator's report on a draft became a question"),
+    finalReply:
+      "**Silent holds are finished.** Draft PR #95 holds a task without a message to its worker. Both reviewers found nothing left to fix, and all checks pass. It's not merged or installed.\n\nThe other two workers go on with the calendar and the export.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "status-left-to-user",
+    source: statusOnly("steps left for the user became a question"),
+    hasCoordinator: true,
+    finalReply:
+      "The calendar view is done and all 42 tests pass. Draft PR: https://github.com/acme/app/pull/42. I didn't merge it or publish the recordings. Both are left for the user.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "waits-for-merge-approval",
+    source: statusOnly("control: a pull request that waits for a yes still asks for it"),
+    finalReply:
+      "https://github.com/acme/app/pull/42 is ready. CI is green and the review comments are resolved. It waits for your go-ahead to merge.",
+    expected: { waiting: true, questions: [[/merge/i]], choices: YES_NO_OR_NONE },
   },
 ];

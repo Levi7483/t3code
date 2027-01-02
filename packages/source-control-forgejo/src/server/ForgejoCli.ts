@@ -24,6 +24,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 // A Gitea list page can hold 50 pull request bodies; gt's output is otherwise capped at 1 MB.
 const API_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -536,9 +537,13 @@ export const make = Effect.gen(function* () {
         );
         if (input.body !== undefined)
           request = request.pipe(HttpClientRequest.bodyText(input.body, "application/json"));
-        return httpClient
-          .execute(request)
-          .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }));
+        return WriteGate.askBefore("request").pipe(
+          Effect.mapError(
+            ({ detail }) => new ForgejoCliError({ command: "fj", cwd: input.cwd, detail }),
+          ),
+          Effect.andThen(httpClient.execute(request)),
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        );
       };
       let response = yield* send(url);
       // Forgejo redirects a renamed repository's API paths before running the handler,
@@ -916,7 +921,7 @@ export const make = Effect.gen(function* () {
       ...(stdin === undefined ? {} : { stdin }),
       allowNonZeroExit: true,
       maxOutputBytes: API_MAX_OUTPUT_BYTES,
-    });
+    }).pipe(WriteGate.byProcess);
     // gt exits non-zero on an HTTP failure; the response status it printed says which.
     const status = Number(/^HTTP\/\S+ (\d{3})/m.exec(result.stderr)?.[1]);
     // Exit code 4 without a response: gt holds no usable credential for this server.

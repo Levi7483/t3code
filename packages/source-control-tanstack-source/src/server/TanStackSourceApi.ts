@@ -12,6 +12,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as Credentials from "./TanStackSourceCredentials.ts";
 import * as Hosts from "./tanStackSourceHosts.ts";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 const NO_REDIRECT: RequestInit = { redirect: "manual" };
 const MAX_REDIRECTS = 3;
@@ -198,6 +199,7 @@ export const make = Effect.gen(function* () {
         }),
       );
       return Effect.gen(function* () {
+        yield* WriteGate.askBefore("request");
         const reply = yield* httpClient
           .execute(
             input.body === undefined

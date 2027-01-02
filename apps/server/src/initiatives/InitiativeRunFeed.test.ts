@@ -93,7 +93,7 @@ it.effect("a client follows the run's status, and its working workers only while
       yield* kit.startTurn(second);
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 2 });
 
-      const answered = yield* decide(initiativeId, { question: "Answered?" });
+      const answered = yield* decide(initiativeId, { question: "Answered?", undoable: false });
       expect(yield* client.next).toMatchObject({ unanswered: 1, run: { revision: 1 } });
       const move = (from: "first-questions" | "running" | "ended", input: object) =>
         runs.move({ runId: id, from: [from], to: "running", ...input });
@@ -113,7 +113,8 @@ it.effect("a client follows the run's status, and its working workers only while
           { unanswered: 1 },
         ],
         [decide(initiativeId, { question: "Later?", kind: "left-for-you" }), { unanswered: 1 }],
-        [decide(initiativeId, { question: "Open?" }), { unanswered: 2 }],
+        [decide(initiativeId, { question: "Unsure?", confidence: "low" }), { unanswered: 1 }],
+        [decide(initiativeId, { question: "Open?", undoable: false }), { unanswered: 2 }],
         [
           runs.record({
             threadId: null,
@@ -134,7 +135,7 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [change(1, { seenState: "closed" }), { notReadied: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
-        [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
+        [decide(initiativeId, { question: "Next?", undoable: false }), { unanswered: 1 }],
       ] as const;
       for (const [step, status] of steps) {
         yield* step;
@@ -407,6 +408,32 @@ it.effect("the interview has the run's decisions with their pull requests and re
         ...later,
         approvedTasks: [rework, { ...dates, title: "Fix the dates" }],
       });
+    }),
+  ),
+);
+
+it.effect("the interview says which of the steps left for the user await a permission", () =>
+  withFeed((kit, feed) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.openRun("cleanup");
+      const permission = yield* kit.decide(initiativeId, { question: "Install the skill" });
+      const password = yield* kit.decide(initiativeId, { question: "Enter the password" });
+      yield* kit.decide(initiativeId, { question: "Which library?" });
+      const left = { kind: "left-for-you" };
+      yield* kit.setDecision(permission.decision.decisionId, { ...left, header: "Skills" });
+      yield* kit.setDecision(password.decision.decisionId, { ...left, choice: null });
+      const client = yield* follow(feed.subscribeInterview(initiativeId, noWorkers));
+      const interview = yield* client.next;
+      const shown = interview?.decisions.map((decision) => [
+        decision.question,
+        decision.header,
+        "awaitsPermission" in decision ? decision.awaitsPermission : "not said",
+      ]);
+      expect(shown).toEqual([
+        ["Install the skill", "Skills", true],
+        ["Enter the password", "", "not said"],
+        ["Which library?", "", "not said"],
+      ]);
     }),
   ),
 );

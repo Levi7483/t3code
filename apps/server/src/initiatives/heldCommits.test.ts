@@ -36,6 +36,7 @@ const landing = (
   rows: ReadonlyArray<Held>,
   accepted: ReadonlyArray<string> = [],
   headRefOf?: (number: number) => string,
+  approvedBelow?: ReadonlyArray<string>,
 ) =>
   containsHeld({
     cwd: checkout,
@@ -44,6 +45,7 @@ const landing = (
     defaultBranch: "main",
     held: rows,
     accepted,
+    approvedBelow: () => approvedBelow ?? [],
     headRefOf,
   });
 const numbers = (rows: ReadonlyArray<{ readonly number: number }>) =>
@@ -97,7 +99,7 @@ it.effect(
       Effect.gen(function* () {
         const { branch, inClone, merge } = repository;
         const released = yield* branch("released");
-        yield* branch("held", "released");
+        const original = yield* branch("held", "released");
         yield* branch("beside", "released");
         yield* branch("above", "held");
         // The host moved it to the default branch once the one below was squashed into that.
@@ -106,14 +108,63 @@ it.effect(
         expect(numbers(yield* landing(repository, "beside", rows, [released]))).toEqual([]);
         expect(numbers(yield* landing(repository, "above", rows, [released]))).toEqual([12]);
 
+        // Another release already contained a copy before the original was held again.
+        yield* inClone("checkout", "-b", "copy", "beside");
+        yield* inClone("cherry-pick", original);
+        const copiedRelease = yield* repository.commit("copy");
+        yield* branch("child", "copy");
+        yield* repository.git(repository.checkout, "fetch", "--quiet", "origin");
+        const accepted = [released, copiedRelease];
+        expect(numbers(yield* landing(repository, "copy", rows, accepted))).toEqual([12]);
+        expect(numbers(yield* landing(repository, "child", rows, accepted))).toEqual([12]);
+        expect(numbers(yield* landing(repository, "beside", rows, accepted))).toEqual([]);
+
+        const advanced = yield* repository.commit("released");
+        yield* branch("descendant", "released");
+        yield* repository.git(repository.checkout, "fetch", "--quiet", "origin");
+        // With only the tip saved, the fork could be the held branch's first commit.
+        const tipOnly = [held(12, "held", { headSha: original })];
+        const ambiguous = [
+          numbers(yield* landing(repository, "released", tipOnly, [advanced])),
+          numbers(yield* landing(repository, "descendant", tipOnly, [advanced])),
+        ];
+        const confirmed = [released, advanced];
+        const afterAdvance = [
+          numbers(yield* landing(repository, "released", tipOnly, confirmed)),
+          numbers(yield* landing(repository, "beside", tipOnly, confirmed)),
+          numbers(yield* landing(repository, "above", tipOnly, confirmed)),
+        ];
+
+        const protectedBase = [{ ...held(12, "held"), earlierHeads: [released] }];
+        expect(numbers(yield* landing(repository, "beside", protectedBase, confirmed))).toEqual([
+          12,
+        ]);
+
+        yield* merge("held", "copy");
+        const integrated = [{ ...held(12, "held"), earlierHeads: [original] }];
+        const afterMerge = [
+          numbers(yield* landing(repository, "copy", integrated, accepted)),
+          numbers(yield* landing(repository, "child", integrated, accepted)),
+          numbers(yield* landing(repository, "beside", integrated, accepted)),
+        ];
+        expect({ ambiguous, afterAdvance, afterMerge }).toEqual({
+          ambiguous: [[12], [12]],
+          afterAdvance: [[], [], [12]],
+          afterMerge: [[12], [12], []],
+        });
+
         // Its base now has all of it, so that no longer says whose the commits are.
         yield* branch("lower");
-        yield* branch("merged", "lower");
+        const child = yield* branch("merged", "lower");
         yield* merge("lower", "merged");
         yield* inClone("branch", "upper", "lower");
         yield* repository.push("upper");
         const merged = [held(14, "merged", { baseBranch: "lower" })];
         expect(numbers(yield* landing(repository, "upper", merged))).toEqual([14]);
+        // A child released and merged into a feature branch has not landed on main.
+        expect(numbers(yield* landing(repository, "upper", merged, [child]))).toEqual([14]);
+        yield* merge("main", "lower");
+        expect(numbers(yield* landing(repository, "upper", merged, [child]))).toEqual([]);
       }),
     ),
 );
@@ -308,6 +359,46 @@ it.effect("finds an earlier version that the branch below has too", () =>
       yield* push("+held");
       const row = { ...held(12, "held", { baseBranch: "lower" }), earlierHeads: [first] };
       expect(numbers(yield* landing(repository, "other", [row]))).toEqual([12]);
+    }),
+  ),
+);
+
+it.effect("an approved pull request below lands only what isn't the held one's", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, checkout, git, inClone, merge } = repository;
+      const check = (name: string, row: Held, approved: string) =>
+        Effect.map(landing(repository, name, [row], [approved], undefined, [approved]), numbers);
+      // Both commits were written on the upper branch here, and the lower one was cut from it later.
+      yield* git(checkout, "checkout", "--quiet", "--no-track", "-b", "upper", "origin/main");
+      yield* repository.addFile(checkout);
+      const cut = yield* git(checkout, "rev-parse", "HEAD");
+      yield* repository.addFile(checkout);
+      yield* git(checkout, "branch", "lower", cut);
+      yield* git(checkout, "push", "--quiet", "origin", "upper", "lower");
+      const head = yield* git(checkout, "rev-parse", "HEAD");
+      const split = held(12, "upper", { baseBranch: "lower", headSha: head });
+      expect(yield* check("lower", split, cut)).toEqual([]);
+      expect(yield* check("upper", split, cut)).toEqual([12]);
+
+      // The branch below got the held one's first head, or a copy of it, before it was approved.
+      yield* branch("below");
+      const first = yield* branch("held", "below");
+      yield* repository.commit("held");
+      yield* inClone("branch", "copied", "below");
+      yield* merge("below", first);
+      const moved = yield* repository.commit("below");
+      const row = {
+        ...held(14, "held", { baseBranch: "below" }),
+        earlierHeads: [first],
+      };
+      yield* branch("beside", "below");
+      expect(yield* check("below", row, moved)).toEqual([14]);
+      expect(yield* check("beside", row, moved)).toEqual([14]);
+      yield* inClone("checkout", "--quiet", "copied");
+      yield* inClone("cherry-pick", first);
+      const copied = yield* repository.commit("copied");
+      expect(yield* check("copied", row, copied)).toEqual([14]);
     }),
   ),
 );

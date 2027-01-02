@@ -37,7 +37,7 @@ export const turnOffAutoMerge = Effect.fn("turnOffAutoMerge")(
             error,
           }),
         ),
-        Effect.catch(() => Effect.as(policy.recordAutoMergeLeftOn(row), false)),
+        Effect.catch(() => Effect.as(policy.recordUndo(row, "disable-auto-merge", false), false)),
       );
   },
   Effect.catchCause((cause) => Effect.as(Effect.logWarning(cause), false)),

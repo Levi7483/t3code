@@ -22,6 +22,7 @@ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { MuseSettings } from "../settings.ts";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import { TERMINAL_OUTPUT_TAIL_CHARS } from "@t3tools/shared/terminalOutput";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { trackAgentProcess, AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
@@ -1187,6 +1188,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           responseCapability: { type: "live", providerSessionId: input.providerSessionId },
           createdAt: previous?.request.createdAt ?? time,
           resolvedAt: null,
+          ...(native.type === "approval"
+            ? {}
+            : askedOf(
+                native.value.questions.map(({ header, question }) => ({ header, question })),
+              )),
         };
         const node: OrchestrationV2ExecutionNode = {
           id: nodeId,

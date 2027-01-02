@@ -10,6 +10,7 @@ import {
 } from "@t3tools/source-control-core/shared/definition";
 import { decodeGitRemotePathSeparators } from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -306,6 +307,12 @@ export const make = Effect.gen(function* () {
         HttpClientRequest.bearerToken(server.token),
         // Bitbucket refuses a write that could have come from a browser form without this.
         HttpClientRequest.setHeader("x-atlassian-token", "no-check"),
+      );
+      yield* WriteGate.askBefore("request").pipe(
+        Effect.mapError(
+          ({ detail }) =>
+            new BitbucketDataCenterError({ operation: input.operation, reason: "failed", detail }),
+        ),
       );
       const response = yield* httpClient
         .execute(

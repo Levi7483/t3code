@@ -78,6 +78,7 @@ import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CoordinatorQuestionReactor from "./CoordinatorQuestionReactor.ts";
 import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -3779,6 +3780,86 @@ it.effect(
     ),
 );
 
+const PULL_REQUEST_QUESTION = {
+  header: "Pull request",
+  question: "Is the calendar's pull request open yet?",
+  options: [],
+  forCoordinator: true,
+} as const;
+
+it.effect.each([
+  { when: "the coordinator answers", found: [PULL_REQUEST_QUESTION], ends: "answered" },
+  { when: "the coordinator ignores it", found: [PULL_REQUEST_QUESTION], ends: "user" },
+  {
+    when: "it comes with one for the user",
+    found: [PULL_REQUEST_QUESTION, FORMAT_QUESTION],
+    ends: "user at once",
+  },
+] as const)(
+  "a question for the coordinator in a worker's report, when $when: $ends",
+  ({ found, ends }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const reply = "My part is done. Please tell me when the calendar's PR is open.";
+          const worker = yield* team.finished("Import old files", reply);
+          yield* t3.effects.drain();
+          const questions = yield* lookForQuestions(({ hasCoordinator }) =>
+            Effect.succeed({ questions: hasCoordinator ? found : [] }),
+          );
+          const first = Context.get(
+            yield* Layer.build(CoordinatorQuestionReactor.layer),
+            CoordinatorQuestionReactor.CoordinatorQuestionReactor,
+          );
+          yield* questions.sweep;
+          yield* first.sweep;
+          const { requestId } = plainTextQuestionIds(worker.runId);
+          const seen = Effect.gen(function* () {
+            const shell = (yield* t3.orchestrator.getThreadShell(worker.threadId))!;
+            return [
+              shell.pendingRuntimeRequest?.id ?? null,
+              initiativeWorkerPlacement(shell).group,
+            ];
+          });
+          if (ends === "user at once") {
+            expect(yield* seen).toEqual([requestId, "waiting"]);
+            return;
+          }
+          expect(yield* seen).toEqual([null, "working"]);
+
+          const { messages } = yield* t3.orchestrator.getThreadProjection(team.id);
+          expect(
+            messages.filter(({ text }) => text.includes(requestId)).map(({ runId }) => runId),
+            "told in the turn it is in",
+          ).toEqual([team.coordinator.turn.runId]);
+          if (ends === "answered") {
+            yield* t3.orchestrator.dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make("coordinator-answers"),
+              threadId: worker.threadId,
+              requestId,
+              answers: { "question-1": "Yes, it is #12." },
+              createdBy: "agent",
+              creationSource: "mcp",
+              answeredBy: { threadId: team.id, title: "Coordinator" },
+            });
+            expect(lastLine(yield* t3.turnOf(worker.threadId, 2))).toContain("Yes, it is #12.");
+          }
+          yield* t3.finish(team.coordinator, "Both are under way.");
+          yield* t3.effects.drain();
+          yield* first.sweep;
+          expect(yield* seen).toEqual(
+            ends === "answered" ? [null, "working"] : [requestId, "waiting"],
+          );
+        }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
 it.effect(
   "a coordinator's question shows while its workers run, and stays until it is settled",
   () =>
@@ -5427,6 +5508,67 @@ it.effect.each([true, false])(
             yield* questions.react(threadId);
             expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
           }
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each([true, false])(
+  "only a reply overtakes a question for the coordinator, supervised=%s",
+  (supervised) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const runs = yield* InitiativeRunStore.InitiativeRunStore;
+          const runId = InitiativeRunId.make("run");
+          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised });
+          const questions = yield* lookForQuestions(() =>
+            Effect.succeed({ questions: [{ ...FORMAT_QUESTION, forCoordinator: true }] }),
+          );
+          const { threadId, runId: asking } = yield* team.finished("Export todos");
+          yield* questions.react(threadId);
+          const { requestId } = plainTextQuestionIds(asking);
+          const held = Effect.map(
+            requestStatuses(t3, threadId),
+            (requests) => requests.find(([id]) => id === requestId)?.[1],
+          );
+          yield* t3.send(threadId, "Checks passed", "schedule");
+          const next = yield* t3.turnOf(threadId, 2);
+          yield* questions.react(threadId);
+          expect(yield* held).toBe("pending");
+          yield* askWithTool(t3, next, "Which colors?");
+          yield* t3.finish(next, "Noted.");
+          yield* t3.orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer-other"),
+            threadId,
+            requestId: RuntimeRequestId.make(`question:${next.turn.attemptId}`),
+            answers: { "tool-question": "Blue" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const answered = yield* t3.turnOf(threadId, 3);
+          yield* questions.react(threadId);
+          expect(yield* held, "only the other is answered").toBe("pending");
+          yield* t3.finish(answered, "Blue it is.");
+          if (!supervised) {
+            yield* t3.orchestrator.dispatch({
+              type: "runtime-request.ask-user",
+              commandId: CommandId.make("pass-on"),
+              threadId,
+              requestId,
+            });
+            yield* questions.react(threadId);
+            expect(yield* held, "the user still sees it").toBe("pending");
+          }
+          yield* t3.send(threadId, "It is open", supervised ? "agent" : "user");
+          yield* t3.turnOf(threadId, 4);
+          yield* questions.react(threadId);
+          expect(yield* held).toBe("cancel");
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),

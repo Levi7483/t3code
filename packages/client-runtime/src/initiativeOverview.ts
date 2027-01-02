@@ -223,6 +223,7 @@ export function initiativeWorkerPlacement(
   }
   if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
   if (status === "failed" || status === "limited") return { group: "waiting", reason: status };
+  if (shell.asksCoordinator === true) return { group: "working", reason: null };
   // One found a moment ago, or that could not be read, has no state; it is almost always open.
   const all = workerPullRequests(thread, branchPullRequestState).map((pr) => ({
     ...pr,
