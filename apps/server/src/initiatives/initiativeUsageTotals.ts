@@ -10,6 +10,7 @@ import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 
 import { initiativeTime, type TurnTiming } from "./initiativeTime.ts";
+import { usageGapCollector } from "./initiativeUsageGaps.ts";
 import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "../usage/usagePricing.ts";
 
 /** How many threads are sent one by one. The rest are added up, so a large initiative stays small. */
@@ -38,6 +39,8 @@ export interface UsageTurn {
   /** The turn's own use. Null when the provider reported nothing. */
   readonly usage: TurnTokenUsage | null;
   readonly model: string | null;
+  readonly requestedModel: string | null;
+  readonly providerInstanceId: string | null;
   /** Null when unknown: the turn is from before it was saved, and its run is gone. */
   readonly speed: UsageSpeed | null;
   /** The input of the turn's last request, which tells the price tier of a long prompt. */
@@ -55,6 +58,7 @@ export interface UsageTask {
 
 export interface UsageTotalsInput {
   readonly time: boolean;
+  readonly incomplete: boolean;
   readonly coordinatorId: ThreadId;
   readonly threads: ReadonlyArray<UsageThread>;
   readonly turns: ReadonlyArray<UsageTurn>;
@@ -124,6 +128,7 @@ interface Counts {
 /** Adds up what each turn used itself. Every turn lands in one kind, one model and one thread row. */
 export function initiativeUsageTotals({
   time,
+  incomplete,
   coordinatorId,
   threads: allThreads,
   turns,
@@ -234,6 +239,7 @@ export function initiativeUsageTotals({
   const rows = new Map<ThreadId, { readonly total: Amount; helperTokens: number }>();
   const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0, unclearHelperTurns: 0 };
 
+  const gaps = usageGapCollector();
   const timings = new Map<Amount, TurnTiming[]>();
   if (time) timings.set(total, []);
   const paths = new Map<ThreadId, ReturnType<typeof pathOf>>();
@@ -273,8 +279,22 @@ export function initiativeUsageTotals({
     }
     // Its counters describe a local command's output, not model work.
     if (usage?.localCommand === true) continue;
+    const named = usage?.usageByModel?.map(({ model }) => model) ?? usage?.models ?? [];
+    const turnModels = named.length > 0 ? named : [turn.model ?? turn.requestedModel];
+    const addGap = (
+      gap: Parameters<typeof gaps.add>[3],
+      ofModels: ReadonlyArray<string | null> = turnModels,
+    ) => {
+      const { providerInstanceId } = turn;
+      for (const model of ofModels) {
+        const source = { providerInstanceId, model: model === null ? null : modelName(model) };
+        gaps.add(turn, top, source, gap);
+      }
+    };
     if (usage === null || usage.usageStatus === "unavailable") {
       notCounted.silentTurns += 1;
+      addGap("silentTurns");
+      if (kind === "unattributed") addGap("unattributedTurns");
       continue;
     }
     const { otherUsage } = usage;
@@ -283,12 +303,20 @@ export function initiativeUsageTotals({
       (turn.reportsHelpers && usage.hasSubagents && otherUsage === undefined)
     ) {
       notCounted.partialTurns += 1;
+      addGap("partialTurns");
+      if (kind === "unattributed") addGap("unattributedTurns");
     }
 
-    const count = (model: string | null, counts: Counts) => {
+    const count = (
+      model: string | null,
+      counts: Counts,
+      gapModels: typeof turnModels = [model],
+    ) => {
       if (counts.inputTokens + counts.outputTokens === 0) return;
       const name = model === null ? null : modelName(model);
       const amount = amountOf(turn, name, counts);
+      if (amount.unpricedTokens > 0 && rates.table.size > 0) addGap("unpricedTurns", gapModels);
+      if (kind === "unattributed") addGap("unattributedTurns");
       add(total, amount);
       addTo(kinds, kind, amount);
       addTo(models, name, amount);
@@ -303,18 +331,25 @@ export function initiativeUsageTotals({
     } else if (usage.hasSubagents) {
       const known = otherUsage?.subagentTokens ?? 0;
       row.helperTokens += known;
-      if (known < otherTokens) notCounted.unclearHelperTurns += 1;
+      if (known < otherTokens) {
+        notCounted.unclearHelperTurns += 1;
+        addGap("unclearHelperTurns");
+      }
     }
     if (usage.usageByModel !== undefined) {
       for (const { model, ...counts } of usage.usageByModel) count(model, counts);
       continue;
     }
-    count(reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model), {
-      inputTokens,
-      cachedInputTokens: usage.cachedInputTokens,
-      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
-      outputTokens,
-    });
+    count(
+      reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model),
+      {
+        inputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+        outputTokens,
+      },
+      turnModels,
+    );
     if (otherUsage !== undefined) {
       count(null, { ...otherUsage, cachedInputTokens: undefined, cacheCreationTokens: 0 });
     }
@@ -357,6 +392,7 @@ export function initiativeUsageTotals({
     threads: threadRows.slice(0, MAX_THREADS),
     otherThreads: { count: Math.max(0, threadRows.length - MAX_THREADS), total: others },
     notCounted,
+    ...(incomplete && roles && !time ? { incomplete: gaps.result(threads, MAX_THREADS) } : {}),
     pricesFrom: rates.table.size === 0 ? null : rates.fetchedAt,
   };
 }

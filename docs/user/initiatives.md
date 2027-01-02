@@ -175,7 +175,7 @@ Agents can label a turn as planning, implementation, review, testing, fixing, re
 
 When a phase is missing, T3 Code uses a specific assignment, including reviews outside the task board. It can recover older assignments from the role T3 Code sent with the first message. That message describes only the first run. A builder's later turns could involve planning, coding or fixes. Without a specific phase or assignment, they count as **Unattributed**. Older servers group those turns under **Mixed**. The coordinator's chat counts as **Coordination** and side chats count as **Other**.
 
-The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total. Work of an agent's built-in subagents, and older work, can be without a cost when T3 Code doesn't know at which speed it ran.
+The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. Open **Incomplete data** to see which providers, models and workers those turns belong to, and to open their conversations. It lists missing counts, partial counts, unknown prices, unknown kinds of work and unclear helper use apart. A turn without a count shows the model it was asked to use. A deleted worker stays in the total. Work of an agent's built-in subagents, and older work, can be without a cost when T3 Code doesn't know at which speed it ran.
 
 ## Link a Linear project
 
