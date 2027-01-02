@@ -785,6 +785,15 @@ it.effect("a task on hold is proposed again only once the user has brought it up
       expect(yield* approvals(website)).toEqual({ A: "none", B: "none", C: "none" });
       yield* website.propose(all.slice(0, 1));
       expect(yield* approvals(website)).toEqual({ A: "proposed", B: "none", C: "none" });
+
+      // A message that a turn ended without reading is saved again, with the time of that.
+      const unread = { id: MessageId.make("message:unread") };
+      yield* website.takeOffHold("B");
+      yield* say(website, start + 2_000, unread);
+      yield* TestClock.setTime(start + 3_000);
+      yield* website.putOnHold(["B"]);
+      yield* say(website, start + 4_000, unread);
+      expect((yield* refusal(website.propose(all.slice(1, 2)))).reason).toBe("wrong-status");
     }),
   ),
 );

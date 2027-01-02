@@ -423,10 +423,19 @@ const make = Effect.gen(function* () {
     });
     if (held.length === 0) return;
     // Schedules, guests, agents, T3 itself and the app by itself (`idleCompaction`) can also write
-    // messages that count as the user's.
+    // messages that count as the user's. One that a turn ended without reading is saved again with
+    // a newer time, so the time it was first saved with counts, for as long as that is kept.
     const [last] = yield* sql<{ readonly at: string | null }>`
-      SELECT MAX(created_at) AS "at" FROM orchestration_v2_projection_messages
+      SELECT MAX(COALESCE((
+        SELECT event.payload_json ->> '$.createdAt' FROM orchestration_events AS event
+        WHERE event.aggregate_kind = 'thread' AND event.stream_id = message.thread_id
+          AND event.application_event_version = 2 AND event.event_type = 'message.updated'
+          AND event.payload_json ->> '$.id' = message.message_id
+        ORDER BY event.sequence LIMIT 1
+      ), created_at)) AS "at"
+      FROM orchestration_v2_projection_messages AS message
       WHERE thread_id = ${initiativeId} AND role = 'user'
+        AND created_at > ${held.map(({ since }) => since).toSorted()[0]!}
         AND payload_json ->> '$.createdBy' = 'user'
         AND payload_json ->> '$.creationSource' IN ('web', 'mobile')
         AND payload_json ->> '$.context.guest' IS NULL

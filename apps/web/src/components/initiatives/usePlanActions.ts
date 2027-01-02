@@ -465,7 +465,9 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       const { form } = planState(key);
       const ids = free(chosen);
       if (form === null || form.sending || ids.length === 0) return;
-      const left = hold ? [...gone, ...chosen.filter((id) => !ids.includes(id))] : [];
+      if (hold && ids.length < chosen.length) return;
+      // Not one that the user is deciding about in another place of the app.
+      const left = hold ? free(gone) : [];
       const note = text.trim();
       const input = {
         initiativeId,

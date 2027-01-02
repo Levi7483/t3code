@@ -1746,6 +1746,24 @@ it("a refused hold can go on without a task that leaves the list later, and aski
   ]);
 });
 
+it("a hold leaves out a chosen task that the user is deciding about elsewhere in the app", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  await using opened = await openPlan("deciding", "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed), plannedTask("speed", SPEED, proposed)],
+    reply: (save, index) =>
+      index === 0 ? Deferred.await(answered).pipe(Effect.andThen(save)) : save,
+  });
+  const { panel, server, act } = opened;
+  await panel.getByRole("button", { name: "Send back", exact: true }).click();
+  await expect.element(putOnHold(panel, 2)).toBeVisible();
+  await act(SPEED, "Mark done");
+  await expect.element(rowOf(panel, SPEED).getByRole("checkbox")).not.toBeChecked();
+  await putOnHold(panel, 1).click();
+  await expect.element(heading(panel, "On hold", 1)).toBeVisible();
+  Deferred.doneUnsafe(answered, Effect.void);
+  expect(server.calls.at(-1)).toEqual(sentBack(["csv"], { hold: true }));
+});
+
 it("a task on hold shows its note, and is taken off hold or approved from its row and its page", async () => {
   const NOTE = "After the launch";
   await using opened = await openPlan("on-hold", "Tasks", {

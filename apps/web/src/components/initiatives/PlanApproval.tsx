@@ -180,7 +180,7 @@ export function PlanApproval({
               // Chosen in this view, but decided elsewhere since. A hold takes all or nothing.
               const gone = tasks
                 .map(({ id }) => id)
-                .filter((id) => form.ids.includes(id) && !chosenIds.includes(id));
+                .filter((id) => form.ids.includes(id) && !ids.includes(id));
               void plan.sendBack(chosenIds, form.note, hold, gone);
             }}
           />
