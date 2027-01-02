@@ -4,6 +4,7 @@ import type {
   InitiativeUsageAmount,
   InitiativeUsageThread,
   InitiativeWorkKind,
+  InitiativeWorkPhase,
 } from "@t3tools/contracts/initiativeUsage";
 import type { DelegatedTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
@@ -65,6 +66,8 @@ export interface UsageTotalsInput {
   /** Absent for clients that cannot decode the separate unattributed kind. */
   readonly roles: ReadonlyMap<RunId, DelegatedTaskRole> | undefined;
   readonly marks: ReadonlyMap<RunId, ReadonlySet<InitiativeWorkKind>>;
+  /** Used only for a turn that would be unattributed. */
+  readonly inferred: ReadonlyMap<RunId, InitiativeWorkPhase>;
   readonly tasks: ReadonlyArray<UsageTask>;
   readonly rates: {
     readonly table: RateTable;
@@ -105,14 +108,12 @@ const addTo = <Key>(totals: Map<Key, Amount>, key: Key, amount: InitiativeUsageA
   add(total, amount);
 };
 
-/** The kind that follows from what a thread is for. A builder also plans and fixes, so it has none. */
-const ROLE_KINDS: Record<DelegatedTaskRole, InitiativeWorkKind> = {
+/** The phase that follows from what a thread is for. A builder also plans and fixes, so it has none. */
+export const ROLE_PHASES: Partial<Record<DelegatedTaskRole, InitiativeWorkPhase>> = {
   review: "review",
   research: "research",
   test: "testing",
   design: "other",
-  implementation: "unattributed",
-  general: "unattributed",
 };
 
 const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max)$/u;
@@ -134,6 +135,7 @@ export function initiativeUsageTotals({
   turns,
   marks,
   roles,
+  inferred,
   tasks,
   rates,
 }: UsageTotalsInput): InitiativeUsage {
@@ -157,7 +159,7 @@ export function initiativeUsageTotals({
     if (thread === undefined) return "unattributed";
     if (thread.id === coordinatorId) return "coordination";
     if (thread.relation === "side-chat") return "other";
-    return thread.role === null ? "unattributed" : ROLE_KINDS[thread.role];
+    return (thread.role && ROLE_PHASES[thread.role]) ?? "unattributed";
   };
 
   const kindOfTurn = (turn: UsageTurn, path: ReadonlyArray<UsageThread>): InitiativeWorkKind => {
@@ -168,7 +170,7 @@ export function initiativeUsageTotals({
       if (phase !== undefined) return phase;
       const assignment = roles?.get(turn.runId);
       if (assignment === "implementation") return "implementation";
-      if (assignment !== undefined) return ROLE_KINDS[assignment];
+      if (assignment !== undefined) return ROLE_PHASES[assignment] ?? "unattributed";
     }
     const kind = kindOfPath(path);
     return kind === "unattributed" && !roles ? "mixed" : kind;
@@ -235,6 +237,7 @@ export function initiativeUsageTotals({
 
   const total = none();
   const kinds = new Map<InitiativeWorkKind, Amount>();
+  const inferredKinds = new Map<InitiativeWorkKind, Amount>();
   const models = new Map<string | null, Amount>();
   const rows = new Map<ThreadId, { readonly total: Amount; helperTokens: number }>();
   const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0, unclearHelperTurns: 0 };
@@ -251,7 +254,10 @@ export function initiativeUsageTotals({
     }
     if (path === null) continue;
     const { usage } = turn;
-    const kind = kindOfTurn(turn, path);
+    const recordedKind = kindOfTurn(turn, path);
+    const inferredKind =
+      recordedKind === "unattributed" && turn.runId !== null ? inferred.get(turn.runId) : undefined;
+    const kind = inferredKind ?? recordedKind;
     // The coordinator's own row, or that of the worker it started directly.
     const worker = path.at(-2);
     const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
@@ -266,7 +272,13 @@ export function initiativeUsageTotals({
       kinds.set(kind, kindAmount);
       const modelAmount = models.get(key) ?? none();
       models.set(key, modelAmount);
-      for (const amount of [total, kindAmount, modelAmount, row.total]) {
+      const amounts = [total, kindAmount, modelAmount, row.total];
+      if (inferredKind !== undefined) {
+        const inferredAmount = inferredKinds.get(kind) ?? none();
+        inferredKinds.set(kind, inferredAmount);
+        amounts.push(inferredAmount);
+      }
+      for (const amount of amounts) {
         const entries = timings.get(amount) ?? [];
         entries.push(turn.timing);
         timings.set(amount, entries);
@@ -319,6 +331,7 @@ export function initiativeUsageTotals({
       if (kind === "unattributed") addGap("unattributedTurns");
       add(total, amount);
       addTo(kinds, kind, amount);
+      if (inferredKind !== undefined) addTo(inferredKinds, kind, amount);
       addTo(models, name, amount);
       add(row.total, amount);
     };
@@ -387,7 +400,12 @@ export function initiativeUsageTotals({
     ...(roles ? { splitUnattributed: true } : {}),
     supportsTime: true,
     total,
-    kinds: bySize([...kinds].map(([kind, amount]) => ({ kind, total: amount }))),
+    kinds: bySize(
+      [...kinds].map(([kind, amount]) => {
+        const part = inferredKinds.get(kind);
+        return { kind, total: amount, ...(part ? { inferred: part } : {}) };
+      }),
+    ),
     models: bySize([...models].map(([model, amount]) => ({ model, total: amount }))),
     threads: threadRows.slice(0, MAX_THREADS),
     otherThreads: { count: Math.max(0, threadRows.length - MAX_THREADS), total: others },

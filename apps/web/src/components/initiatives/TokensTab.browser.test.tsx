@@ -110,7 +110,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
     }),
     splitUnattributed: true,
     kinds: [
-      { kind: "implementation", total: building },
+      { kind: "implementation", total: building, inferred: amount(50_000, 0, 0, 1.5) },
       { kind: "coordination", total: chat },
       { kind: "unattributed", total: old },
     ],
@@ -218,7 +218,9 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
       .getByRole("cell")
       .elements()
       .map(({ textContent }) => textContent);
-  expect(cells("By kind of work", /^Implementation/)).toEqual(["200K", "3M", "0", "40K", "$4.25"]);
+  expect(
+    cells("By kind of work", /^Implementation.*\$1\.50 inferred from the conversation/),
+  ).toEqual(["200K", "3M", "0", "40K", "$4.25"]);
   expect(cells("By kind of work", /^Unattributed.*No phase/)).toEqual([
     "0",
     "0",

@@ -13444,6 +13444,7 @@
   "db146a2bd2b87652": ["ヘルパーとサイドチャットが ", ["tokens"]],
   "03a8b8b61225d442": ["ヘルパーが ", ["tokens"]],
   "6cbe479a48398706": "作業の種類別",
+  "88946c1fe2c2fa01": [["amount"], "は会話から推定"],
   "e12ad37e5c06bf85": "タスクとワーカー別",
   "0f5fbfc3ff7777b4": [["count", "plural", { "other": ["ほか ", ["count"], " 件のワーカー"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "other": [["unclearHelperTurns"], " 件のターンでは、ヘルパーが表示より多く使用した可能性があります。"] }]],

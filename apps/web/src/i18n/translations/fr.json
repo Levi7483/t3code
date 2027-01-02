@@ -13417,6 +13417,7 @@
   "db146a2bd2b87652": [["tokens"], " par des assistants et des discussions annexes"],
   "03a8b8b61225d442": [["tokens"], " par ses assistants"],
   "6cbe479a48398706": "Par type de travail",
+  "88946c1fe2c2fa01": [["amount"], " déduits de la conversation"],
   "e12ad37e5c06bf85": "Par tâche et fil de travail",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " fil de travail de plus"], "other": [["count"], " fils de travail de plus"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["Dans ", ["unclearHelperTurns"], " tour, les assistants ont peut-être utilisé plus que ce qui est affiché."], "other": ["Dans ", ["unclearHelperTurns"], " tours, les assistants ont peut-être utilisé plus que ce qui est affiché."] }]],

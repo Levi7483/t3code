@@ -13364,6 +13364,7 @@
   "db146a2bd2b87652": [["tokens"], " de ayudantes y chats laterales"],
   "03a8b8b61225d442": [["tokens"], " de sus ayudantes"],
   "6cbe479a48398706": "Por tipo de trabajo",
+  "88946c1fe2c2fa01": [["amount"], " deducidos de la conversación"],
   "e12ad37e5c06bf85": "Por tarea e hilo de trabajo",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " hilo de trabajo más"], "other": [["count"], " hilos de trabajo más"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["En ", ["unclearHelperTurns"], " turno, los ayudantes pueden haber usado más de lo que se muestra."], "other": ["En ", ["unclearHelperTurns"], " turnos, los ayudantes pueden haber usado más de lo que se muestra."] }]],

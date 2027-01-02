@@ -17,8 +17,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { selectedServiceTier } from "../telemetry/ProviderUsageAnalytics.ts";
 import type { UsageRates } from "../usage/UsageService.ts";
+import { SAVE_DECISIONS_LEAD } from "./initiativeRunRules.ts";
+import { inferWorkKinds, type RunEvidence } from "./inferredWorkKinds.ts";
 import {
   initiativeUsageTotals,
+  ROLE_PHASES,
   type UsageTask,
   type UsageThread,
   type UsageTurn,
@@ -34,6 +37,7 @@ export class InitiativeUsageService extends Context.Service<
       time?: boolean,
       splitUnattributed?: boolean,
       incomplete?: boolean,
+      inferKinds?: boolean,
     ) => Effect.Effect<InitiativeUsage, InitiativeError>;
   }
 >()("t3/initiatives/InitiativeUsageService") {}
@@ -54,6 +58,18 @@ interface WaitRow {
   readonly turnId: string;
   readonly start: string;
   readonly end: string | null;
+}
+
+interface EvidenceRow {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly ordinal: number;
+  readonly text: string | null;
+  readonly notification: string | null;
+  /** The helper threads whose results the message holds. */
+  readonly helpers: string | null;
+  readonly isResult: number | null;
+  readonly changedFiles: number | null;
 }
 
 interface TurnRow {
@@ -77,6 +93,7 @@ interface TurnRow {
   readonly providerInstanceId: string | null;
 }
 
+const decodeThreadIds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(ThreadId)));
 const decodeUsage = Schema.decodeUnknownOption(Schema.fromJsonString(TurnTokenUsage));
 const decodeSelection = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 const isRole = Schema.is(DelegatedTaskRole);
@@ -93,6 +110,31 @@ const toThread = (row: ThreadRow): UsageThread => ({
   title: row.title,
   deleted: row.deleted === 1,
 });
+
+/** A provider announces a finished command and the report of its own helper in the same way. */
+const PROVIDER_NOTICE = /^(?:Background (?:task|command)|This agent's report was)\b/u;
+
+const toEvidence = (row: EvidenceRow): RunEvidence => {
+  const text = row.text ?? "";
+  const sourceOf = (): RunEvidence["source"] => {
+    if (row.isResult === 1) return "helper-result";
+    if (row.notification === null) return "message";
+    if (text.startsWith(SAVE_DECISIONS_LEAD)) return "record-decisions";
+    return row.notification === "background_task" && !PROVIDER_NOTICE.test(text)
+      ? "helper-result"
+      : "continuation";
+  };
+  return {
+    runId: RunId.make(row.runId),
+    hasMessage: row.text !== null,
+    threadId: ThreadId.make(row.threadId),
+    ordinal: row.ordinal,
+    text,
+    source: sourceOf(),
+    helperIds: Option.getOrElse(decodeThreadIds(row.helpers), () => []),
+    changedFiles: row.changedFiles === null ? null : row.changedFiles === 1,
+  };
+};
 
 /**
  * Any other tier costs the standard price. A provider's own helper can run at another tier than its
@@ -129,7 +171,14 @@ const make = Effect.gen(function* () {
   const boot = yield* Clock.currentTimeMillis;
 
   const read: InitiativeUsageService["Service"]["read"] = Effect.fn("InitiativeUsageService.read")(
-    function* (initiativeId, rates, time = false, splitUnattributed = false, incomplete = false) {
+    function* (
+      initiativeId,
+      rates,
+      time = false,
+      splitUnattributed = false,
+      incomplete = false,
+      inferKinds = false,
+    ) {
       // Written as the root thread index has it. A side chat has its source's root.
       const family = sql`
         SELECT thread_id FROM orchestration_v2_projection_threads
@@ -219,6 +268,31 @@ const make = Effect.gen(function* () {
                   AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
               `
               : Effect.succeed([]),
+            evidence:
+              splitUnattributed && inferKinds
+                ? sql<EvidenceRow>`
+                SELECT r.run_id AS "runId", r.thread_id AS "threadId", r.ordinal,
+                  substr(json_extract(m.payload_json, '$.text'), 1, 4000) AS text,
+                  json_extract(m.payload_json, '$.notification.source.kind') AS notification,
+                  (
+                    SELECT json_group_array(s.child_thread_id)
+                    FROM json_each(m.payload_json, '$.delegatedCompletion.taskIds') AS task
+                    JOIN orchestration_v2_projection_subagents s ON s.subagent_id = task.value
+                    WHERE s.child_thread_id IS NOT NULL
+                  ) AS helpers,
+                  json_type(m.payload_json, '$.delegatedCompletion') = 'object' AS "isResult",
+                  (
+                    SELECT MAX(json_array_length(c.payload_json, '$.files') > 0)
+                    FROM orchestration_v2_projection_checkpoints c
+                    WHERE c.run_id = r.run_id AND c.status = 'ready' AND json_valid(c.payload_json)
+                  ) AS "changedFiles"
+                FROM orchestration_v2_projection_runs r
+                LEFT JOIN orchestration_v2_projection_messages m ON m.message_id =
+                  CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
+                  AND m.thread_id = r.thread_id AND json_valid(m.payload_json)
+                WHERE r.thread_id IN (${family}) AND r.thread_id <> ${initiativeId}
+              `
+                : Effect.succeed([]),
             marks: sql<{ readonly runId: string; readonly kind: string }>`
               SELECT run_id AS "runId", kind FROM initiative_work_marks
               WHERE coordinator_thread_id = ${initiativeId}
@@ -263,6 +337,19 @@ const make = Effect.gen(function* () {
           role ?? /^Act as the (\w+) sub-agent for this task\.\n\n/u.exec(header ?? "")?.[1];
         if (isRole(assigned)) roles.set(RunId.make(runId), assigned);
       }
+      const known = new Map<RunId, InitiativeWorkPhase | null>();
+      for (const [runId, role] of roles) {
+        const kind = role === "implementation" ? role : ROLE_PHASES[role];
+        if (kind !== undefined) known.set(runId, kind);
+      }
+      for (const [runId, [phase = null, ...others]] of marks) {
+        known.set(runId, others.length > 0 ? null : phase);
+      }
+      const inferred = inferWorkKinds(
+        rows.evidence.map(toEvidence),
+        new Map(rows.threads.map((row) => [ThreadId.make(row.id), toThread(row)])),
+        known,
+      );
       const waits = Map.groupBy(rows.waits, (wait) => wait.turnId);
       const queuedRuns = new Set<string>();
       const deleted = new Set(rows.threads.filter((row) => row.deleted).map((row) => row.id));
@@ -314,6 +401,7 @@ const make = Effect.gen(function* () {
           };
         }),
         marks,
+        inferred,
         roles: splitUnattributed ? roles : undefined,
         tasks: rows.tasks.map(({ id, title, worker }): UsageTask => ({
           id: InitiativeTaskId.make(id),

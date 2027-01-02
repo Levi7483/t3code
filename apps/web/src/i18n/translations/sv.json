@@ -13102,6 +13102,7 @@
   "db146a2bd2b87652": [["tokens"], " av hjälpare och sidochattar"],
   "03a8b8b61225d442": [["tokens"], " av dess hjälpare"],
   "6cbe479a48398706": "Per slags arbete",
+  "88946c1fe2c2fa01": [["amount"], " härlett från konversationen"],
   "e12ad37e5c06bf85": "Per uppgift och arbetstråd",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " arbetstråd till"], "other": [["count"], " arbetstrådar till"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["I ", ["unclearHelperTurns"], " tur kan hjälparna ha använt mer än vad som visas."], "other": ["I ", ["unclearHelperTurns"], " turer kan hjälparna ha använt mer än vad som visas."] }]],

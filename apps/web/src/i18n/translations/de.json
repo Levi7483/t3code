@@ -13612,6 +13612,7 @@
   "db146a2bd2b87652": [["tokens"], " durch Helfer und Nebenchats"],
   "03a8b8b61225d442": [["tokens"], " durch seine Helfer"],
   "6cbe479a48398706": "Nach Art der Arbeit",
+  "88946c1fe2c2fa01": [["amount"], " aus der Unterhaltung abgeleitet"],
   "e12ad37e5c06bf85": "Nach Aufgabe und Worker",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " weiterer Worker"], "other": [["count"], " weitere Worker"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["In ", ["unclearHelperTurns"], " Durchlauf haben Helfer vielleicht mehr verbraucht als angezeigt."], "other": ["In ", ["unclearHelperTurns"], " Durchläufen haben Helfer vielleicht mehr verbraucht als angezeigt."] }]],

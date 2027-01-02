@@ -12602,6 +12602,7 @@
   "db146a2bd2b87652": ["도우미와 사이드 채팅이 ", ["tokens"]],
   "03a8b8b61225d442": ["도우미가 ", ["tokens"]],
   "6cbe479a48398706": "작업 종류별",
+  "88946c1fe2c2fa01": [["amount"], "은 대화에서 추정"],
   "e12ad37e5c06bf85": "작업 및 워커별",
   "0f5fbfc3ff7777b4": [["count", "plural", { "other": ["워커 ", ["count"], "개 더"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "other": ["턴 ", ["unclearHelperTurns"], "개에서 도우미가 표시된 것보다 더 많이 사용했을 수 있습니다."] }]],

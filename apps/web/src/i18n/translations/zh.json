@@ -12389,6 +12389,7 @@
   "db146a2bd2b87652": ["助手和侧聊使用了 ", ["tokens"]],
   "03a8b8b61225d442": ["助手使用了 ", ["tokens"]],
   "6cbe479a48398706": "按工作类型",
+  "88946c1fe2c2fa01": [["amount"], "根据对话推断"],
   "e12ad37e5c06bf85": "按任务和工作会话",
   "0f5fbfc3ff7777b4": [["count", "plural", { "other": ["另外 ", ["count"], " 个工作会话"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "other": ["有 ", ["unclearHelperTurns"], " 个轮次中，助手实际使用的可能比显示的多。"] }]],

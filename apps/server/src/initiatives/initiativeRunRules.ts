@@ -127,3 +127,6 @@ export const runSection = (
 /** How a coordinator goes on with answers that the user changed after a run. */
 export const REWORK_RULES =
   "The pull requests that rest on these stay drafts until they are reworked. Propose the rework with initiative_task_propose, one task for each pull request, those stacked on top included, or one task for a new pull request. Set reworks to the decision's id and reworksPullRequest to the pull request it updates. Say in the description what changes, what is thrown away and roughly how much work it is. Never propose it as ordinary work, and don't start it or tell a worker to do it: the user approves each. Once all of it for an answer is built, have it reviewed, and then call initiative_run_report with rework-reviewed and `decision` set to its id.";
+
+/** Starts the message that asks a worker to save the run's decisions. */
+export const SAVE_DECISIONS_LEAD = "Before you are done: your work belongs to an autonomous run";

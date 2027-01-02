@@ -39,7 +39,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import { InitiativeRuns } from "./InitiativeRuns.ts";
-import { coordinatorRunRules } from "./initiativeRunRules.ts";
+import { coordinatorRunRules, SAVE_DECISIONS_LEAD } from "./initiativeRunRules.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -164,8 +164,7 @@ const END_TEXTS: Partial<Record<InitiativeRunEndReason, string>> = {
   bypassed: "a pull request was marked ready or merged without the user.",
 };
 
-const REMINDER =
-  "Before you are done: your work belongs to an autonomous run, and the user goes through its decisions later. Save each important decision that you made for them with initiative_run_record. If you made none, call it with none: true.";
+const REMINDER = `${SAVE_DECISIONS_LEAD}, and the user goes through its decisions later. Save each important decision that you made for them with initiative_run_record. If you made none, call it with none: true.`;
 
 const affectsRuns = (event: OrchestrationV2DomainEvent) => {
   switch (event.type) {

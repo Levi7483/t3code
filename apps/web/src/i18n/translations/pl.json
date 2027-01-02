@@ -14229,6 +14229,7 @@
   "db146a2bd2b87652": [["tokens"], " przez pomocników i czaty boczne"],
   "03a8b8b61225d442": [["tokens"], " przez pomocników"],
   "6cbe479a48398706": "Według rodzaju pracy",
+  "88946c1fe2c2fa01": [["amount"], " wywnioskowano z rozmowy"],
   "e12ad37e5c06bf85": "Według zadania i wątku roboczego",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": ["Jeszcze ", ["count"], " wątek roboczy"], "few": ["Jeszcze ", ["count"], " wątki robocze"], "many": ["Jeszcze ", ["count"], " wątków roboczych"], "other": ["Jeszcze ", ["count"], " wątku roboczego"] }]],
   "1093c79daae19dde": [
