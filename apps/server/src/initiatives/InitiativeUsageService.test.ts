@@ -8,7 +8,7 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
 import type {
@@ -28,6 +28,7 @@ import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { DELETED_THREAD_CONTENT_TABLES } from "../orchestration-v2/ProjectionMaintenance.ts";
 import saveOlderTurns from "../persistence/ForkMigrations/193_InitiativeWorkMarks.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
+import { inferWorkKinds, type RunEvidence } from "./inferredWorkKinds.ts";
 import * as InitiativeUsageService from "./InitiativeUsageService.ts";
 
 /**
@@ -163,8 +164,8 @@ const makeUsageKit = Effect.fn("makeUsageKit")(function* (kit: InitiativeRunKit)
         }),
         ({ id }) => id,
       ),
-    read: (id: ThreadId, time = false, split = true, incomplete = true) =>
-      usage.read(id, RATES, time, split, incomplete),
+    read: (id: ThreadId, time = false, split = true, incomplete = true, infer = false) =>
+      usage.read(id, RATES, time, split, incomplete, infer),
   };
 });
 
@@ -766,3 +767,178 @@ it.effect("an older review assignment identifies only its own run, even outside 
     }),
   ),
 );
+
+it.effect("infers a missing kind from the conversation, and never replaces a recorded one", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.createInitiative("release");
+      const builder = yield* kit.worker("Landing page", initiativeId);
+      const reviewer = yield* kit.worker("Review of the landing page", initiativeId);
+      let ordinal = 0;
+      const say = Effect.fn("say")(function* (
+        text: string,
+        /** Null when no snapshot of the folder was saved. */
+        {
+          files = [],
+          ...message
+        }: { readonly files?: readonly string[] | null } & Record<string, unknown> = {},
+      ) {
+        const run = yield* kit.run(builder, (ordinal += 1));
+        yield* kit.sql`
+          INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (
+            ${`say:${ordinal}`}, ${builder.id}, ${run}, 'user', 0, '', '',
+            ${JSON.stringify({ text, ...message })}
+          )
+        `;
+        yield* kit.sql`
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = json_set(payload_json, '$.userMessageId', ${`say:${ordinal}`})
+          WHERE run_id = ${run}
+        `;
+        if (files !== null) {
+          yield* kit.sql`
+            INSERT INTO orchestration_v2_projection_checkpoints (
+              checkpoint_id, thread_id, scope_id, run_id, node_id, ordinal_within_scope, status,
+              captured_at, payload_json
+            ) VALUES (
+              ${`saved:${ordinal}`}, ${builder.id}, 'inferred', ${run}, '', ${ordinal}, 'ready', '',
+              ${JSON.stringify({ files })}
+            )
+          `;
+        }
+        // Each turn costs another power of two, so a sum names its turns.
+        yield* kit.turn(builder, run, { turnTokenUsage: own(2 ** (ordinal - 1), 0, 0) });
+        return run;
+      });
+      const ended = { notification: { source: { kind: "background_command" } } };
+      const helper = { delegatedCompletion: { taskIds: [`task:${reviewer.title}`] } };
+
+      yield* say("Add a landing page for spring.", { files: ["a.ts"] }); // 1: implementation
+      yield* say('Background command "vp test" completed', ended); // 2: goes on with it
+      yield* say("**Needs changes.** The form loses its text.", helper); // 4: fixing
+      yield* say('Background command "vp test" completed', ended); // 8: goes on with that
+      yield* say("The branch is called spring.", { files: ["a.ts"] }); // 16: nothing says what for
+      yield* say('Background command "vp test" completed', ended); // 32: nor what this went on with
+      yield* say("Thanks.", { files: null }); // 64: nor whether it changed anything
+      const asked = yield* say("The slot is free, go ahead."); // 128: started a reviewer
+      yield* kit.sql`
+        UPDATE orchestration_v2_projection_subagents
+        SET run_id = ${asked}, thread_id = ${builder.id}
+        WHERE child_thread_id = ${reviewer.id}
+      `;
+      const marked = yield* say("Fix the two bugs below.", { files: ["a.ts"] }); // 256: recorded as testing
+      const mixed = yield* say("Fix the last bug.", { files: ["a.ts"] }); // 512: recorded as two kinds
+      for (const [run, kind] of [
+        [marked, "testing"],
+        [mixed, "fixing"],
+        [mixed, "review"],
+      ]) {
+        yield* kit.sql`
+          INSERT INTO initiative_work_marks (run_id, kind, coordinator_thread_id, created_at)
+          VALUES (${run}, ${kind}, ${initiativeId}, '')
+        `;
+      }
+
+      const result = yield* kit.read(initiativeId, false, true, true, true);
+      expect(
+        result.kinds.map(({ kind, total, inferred }) => [
+          kind,
+          total.newInputTokens,
+          inferred?.newInputTokens,
+        ]),
+      ).toEqual([
+        ["mixed", 512, undefined],
+        ["testing", 256, undefined],
+        ["review", 128, 128],
+        ["unattributed", 112, undefined],
+        ["fixing", 12, 12],
+        ["implementation", 3, 3],
+      ]);
+      expect(result.incomplete?.total.unattributedTurns).toBe(3);
+
+      const { kinds, incomplete: _, ...rest } = result;
+      const plain = yield* kit.read(initiativeId);
+      expect(plain).toMatchObject(rest);
+      expect(sum(kinds)).toEqual(plain.total);
+      expect(plain.kinds).toEqual([
+        { kind: "mixed", total: amount(512, 0, 0) },
+        { kind: "testing", total: amount(256, 0, 0) },
+        { kind: "unattributed", total: amount(255, 0, 0) },
+      ]);
+      // A client that can't tell them apart gets no inferred kind.
+      expect((yield* kit.read(initiativeId, false, false, true, true)).kinds).not.toContainEqual(
+        expect.objectContaining({ kind: "implementation" }),
+      );
+      expect(
+        (yield* kit.read(initiativeId, true, true, false, true)).kinds.find(
+          ({ kind }) => kind === "fixing",
+        )?.inferred?.time,
+      ).toBeDefined();
+    }),
+  ),
+);
+
+it("infers no kind that the turn itself doesn't support", () => {
+  const thread = (title: string) => [ThreadId.make(title), { title, role: null }] as const;
+  const threads = new Map(
+    ["Landing page", "Code review screen", "Review of the landing page"].map(thread),
+  );
+  const turn = (
+    title: string,
+    ordinal: number,
+    text: string,
+    rest: Partial<RunEvidence> = {},
+  ): RunEvidence => ({
+    runId: RunId.make(`${title}:${ordinal}`),
+    threadId: ThreadId.make(title),
+    ordinal,
+    text,
+    hasMessage: true,
+    source: "message",
+    helperIds: [],
+    startedIds: [],
+    changedFiles: true,
+    ...rest,
+  });
+  const afterPlanning = (next: RunEvidence) =>
+    inferWorkKinds(
+      [turn("Landing page", 1, "Plan it."), next],
+      threads,
+      new Map([[RunId.make("Landing page:1"), "planning"]]),
+    ).get(next.runId);
+
+  expect(afterPlanning(turn("Landing page", 2, "The branch is called spring."))).toBeUndefined();
+  expect(
+    afterPlanning(turn("Landing page", 2, "Background command", { source: "continuation" })),
+  ).toBeUndefined();
+  const verdict = {
+    source: "helper-result",
+    helperIds: [ThreadId.make("Review of the landing page")],
+  } as const;
+  expect(
+    afterPlanning(turn("Landing page", 2, "Needs changes. Fix the form.", verdict)),
+  ).toBeUndefined();
+  expect(
+    afterPlanning(
+      turn("Landing page", 2, "Needs changes. Step 2 is missing.", {
+        ...verdict,
+        changedFiles: false,
+      }),
+    ),
+  ).toBe("planning");
+
+  // Its title and its order disagree.
+  const screen = turn("Code review screen", 1, "Implement the code review screen.");
+  expect(inferWorkKinds([screen], threads, new Map()).get(screen.runId)).toBeUndefined();
+
+  const ended = turn("Landing page", 3, "Background command", { source: "continuation" });
+  const afterCleanup = inferWorkKinds(
+    [turn("Landing page", 1, "Add it."), turn("Landing page", 2, "Please delete it."), ended],
+    threads,
+    new Map([[RunId.make("Landing page:2"), "other"]]),
+  );
+  expect(afterCleanup.get(RunId.make("Landing page:1"))).toBe("implementation");
+  expect(afterCleanup.get(ended.runId)).toBeUndefined();
+});

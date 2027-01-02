@@ -116,7 +116,17 @@ export const InitiativeUsage = Schema.Struct({
   splitUnattributed: Schema.optionalKey(Schema.Boolean),
   supportsTime: Schema.optionalKey(Schema.Boolean),
   total: InitiativeUsageAmount,
-  kinds: Schema.Array(Schema.Struct({ kind: InitiativeWorkKind, total: InitiativeUsageAmount })),
+  kinds: Schema.Array(
+    Schema.Struct({
+      kind: InitiativeWorkKind,
+      total: InitiativeUsageAmount,
+      /**
+       * The part of `total` that no agent recorded and no assignment says, but that T3 Code worked
+       * out from the conversation and activity. Only if asked for, and absent when there is none.
+       */
+      inferred: Schema.optionalKey(InitiativeUsageAmount),
+    }),
+  ),
   /** Null when the provider did not name the model. */
   models: Schema.Array(
     Schema.Struct({ model: Schema.NullOr(Schema.String), total: InitiativeUsageAmount }),
@@ -146,5 +156,7 @@ export const InitiativeUsageInput = Schema.Struct({
   time: Schema.optionalKey(Schema.Boolean),
   splitUnattributed: Schema.optionalKey(Schema.Boolean),
   incomplete: Schema.optionalKey(Schema.Boolean),
+  /** Works out missing kinds, for clients that show which ones were. Needs `splitUnattributed`. */
+  inferKinds: Schema.optionalKey(Schema.Boolean),
 });
 export type InitiativeUsageInput = typeof InitiativeUsageInput.Type;

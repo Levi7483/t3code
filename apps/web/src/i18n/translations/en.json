@@ -12828,6 +12828,7 @@
   "db146a2bd2b87652": [["tokens"], " by helpers and side chats"],
   "03a8b8b61225d442": [["tokens"], " by its helpers"],
   "6cbe479a48398706": "By kind of work",
+  "88946c1fe2c2fa01": [["amount"], " inferred from the conversation"],
   "e12ad37e5c06bf85": "By task and worker",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " more worker"], "other": [["count"], " more workers"] }]],
   "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["Helpers may have used more than shown in ", ["unclearHelperTurns"], " turn."], "other": ["Helpers may have used more than shown in ", ["unclearHelperTurns"], " turns."] }]],

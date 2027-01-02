@@ -69,7 +69,12 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeUsage({
       environmentId,
-      input: { initiativeId: threadId, splitUnattributed: true, incomplete: true },
+      input: {
+        initiativeId: threadId,
+        splitUnattributed: true,
+        incomplete: true,
+        inferKinds: true,
+      },
     }),
     m,
   );
@@ -124,7 +129,12 @@ function TimeView({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeUsage({
       environmentId: threadRef.environmentId,
-      input: { initiativeId: threadRef.threadId, time: true, splitUnattributed: true },
+      input: {
+        initiativeId: threadRef.threadId,
+        time: true,
+        splitUnattributed: true,
+        inferKinds: true,
+      },
     }),
     m,
   );
@@ -286,13 +296,21 @@ function Breakdown({
     ],
   }));
   const isLastPage = shown >= rows.length;
+  const inferredAmount = (amount: InitiativeUsageAmount) =>
+    amount.time
+      ? amount.time.agentMs === 0
+        ? "0"
+        : formatDuration(amount.time.agentMs, m)
+      : columns.hasCost && !isUnpriced(amount)
+        ? formatUsd(amount.costUsd, locale)
+        : formatTokens(tokensOf(amount), locale);
   return (
     <>
       <UsageTable
         title={gt`By kind of work`}
         columns={columns}
         total={total}
-        rows={kinds.map(({ kind, ...row }) => {
+        rows={kinds.map(({ kind, inferred, ...row }) => {
           const note =
             kind === "mixed" && !usage.splitUnattributed
               ? msg("Turns with several kinds of work, or none named")
@@ -300,7 +318,12 @@ function Breakdown({
           return {
             key: kind,
             label: m(KIND_LABELS[kind]),
-            notes: note === undefined ? [] : [m(note)],
+            notes: [
+              ...(note === undefined ? [] : [m(note)]),
+              ...(inferred === undefined
+                ? []
+                : [gt`${{ amount: inferredAmount(inferred) }} inferred from the conversation`]),
+            ],
             ...row,
           };
         })}
