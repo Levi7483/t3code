@@ -10,7 +10,12 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { addThread, type FakeDriver, type FakeThread, liveValue } from "../../../test/fakeEnvironment";
+import {
+  addThread,
+  type FakeDriver,
+  type FakeThread,
+  liveValue,
+} from "../../../test/fakeEnvironment";
 import { fakeInitiative, running, serveInitiative } from "../../../test/initiativeFixtures";
 import { openApp } from "../../../test/openApp";
 

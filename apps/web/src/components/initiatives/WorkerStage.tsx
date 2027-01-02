@@ -33,6 +33,15 @@ export function WorkerStage({
       {stage === null ? null : (
         <span className="text-foreground">
           {m(STAGE_LABELS[stage.phase])}{" "}
+          {stage.reviewers === 0 ? null : stage.reviewers === 1 ? (
+            <T context="follows 'Reviewing'; how long that reviewer has run comes next">
+              · current reviewer
+            </T>
+          ) : (
+            <T context="follows 'Reviewing'; how long that reviewer has run comes next">
+              · longest-running reviewer
+            </T>
+          )}{" "}
           <WorkingDuration environmentId={environmentId} startedAt={stage.startedAt} />
         </span>
       )}
@@ -56,6 +65,8 @@ export function WorkerStage({
                 other: part`Waiting for ${{ count: wait.count }} helpers to finish.`,
               },
             )}`
+          ) : wait.kind === "thread" ? (
+            <T>Waiting for another thread.</T>
           ) : (
             <T>Waiting for background work to finish.</T>
           )}

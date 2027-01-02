@@ -14,11 +14,18 @@ export interface InitiativeWorkerActivity {
   readonly stage: {
     readonly phase: Exclude<InitiativeWorkPhase, "other">;
     readonly startedAt: string;
+    /**
+     * 0 when the time is the stage's own. Otherwise this is how many reviewers run, and the time is
+     * only that of the longest-running one: when the review began is not known.
+     */
+    readonly reviewers: number;
   } | null;
   readonly waitsFor:
     | { readonly kind: "tests"; readonly ahead: number }
     | { readonly kind: "reviewers" | "helpers"; readonly count: number }
     | { readonly kind: "background" }
+    /** A thread that the server does not name, so nothing may say which. */
+    | { readonly kind: "thread" }
     | null;
 }
 
@@ -35,14 +42,14 @@ function stageOf(
   const since = report === undefined ? -Infinity : Date.parse(report.startedAt);
   const reviews = reviewers.flatMap(({ activityRunStartedAt }) => {
     const startedAt = activityRunStartedAt && DateTime.toEpochMillis(activityRunStartedAt);
-    return startedAt && startedAt > since ? [startedAt] : [];
+    return startedAt ? [startedAt] : [];
   });
-  if (report?.phase !== "review" && reviews.length > 0) {
+  if (report?.phase !== "review" && reviews.some((startedAt) => startedAt > since)) {
     const startedAt = DateTime.formatIso(DateTime.makeUnsafe(Math.min(...reviews)));
-    return { phase: "review", startedAt };
+    return { phase: "review", startedAt, reviewers: reviews.length };
   }
   return report !== undefined && isPhase(report.phase) && report.phase !== "other"
-    ? { phase: report.phase, startedAt: report.startedAt }
+    ? { phase: report.phase, startedAt: report.startedAt, reviewers: 0 }
     : null;
 }
 
@@ -52,13 +59,11 @@ function waitOf(
   helpers: number,
 ): InitiativeWorkerActivity["waitsFor"] {
   if (worker.testQueue) return { kind: "tests", ahead: worker.testQueue.ahead };
-  if (worker.activeRunId !== null && worker.blockedOnThreadWait !== true) return null;
-  if (reviewers > 0) return { kind: "reviewers", count: reviewers };
+  if (worker.activeRunId !== null) return worker.blockedOnThreadWait ? { kind: "thread" } : null;
   // The provider's own helpers are only in the worker's count.
   const count = Math.max(helpers, worker.runningSubagentCount ?? 0);
-  if (count > 0) return { kind: "helpers", count };
-  return worker.activeRunId === null &&
-    backgroundWorkHoldsCompletion(worker.pendingBackgroundTasks ?? [])
+  if (count > 0) return { kind: count === reviewers ? "reviewers" : "helpers", count };
+  return backgroundWorkHoldsCompletion(worker.pendingBackgroundTasks ?? [])
     ? { kind: "background" }
     : null;
 }
