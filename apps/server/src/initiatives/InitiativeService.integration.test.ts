@@ -5532,11 +5532,29 @@ it.effect.each([true, false])(
           const { threadId, runId: asking } = yield* team.finished("Export todos");
           yield* questions.react(threadId);
           const { requestId } = plainTextQuestionIds(asking);
+          const held = Effect.map(
+            requestStatuses(t3, threadId),
+            (requests) => requests.find(([id]) => id === requestId)?.[1],
+          );
           yield* t3.send(threadId, "Checks passed", "schedule");
           const next = yield* t3.turnOf(threadId, 2);
           yield* questions.react(threadId);
-          expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+          expect(yield* held).toBe("pending");
+          yield* askWithTool(t3, next, "Which colors?");
           yield* t3.finish(next, "Noted.");
+          yield* t3.orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("answer-other"),
+            threadId,
+            requestId: RuntimeRequestId.make(`question:${next.turn.attemptId}`),
+            answers: { "tool-question": "Blue" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const answered = yield* t3.turnOf(threadId, 3);
+          yield* questions.react(threadId);
+          expect(yield* held, "only the other is answered").toBe("pending");
+          yield* t3.finish(answered, "Blue it is.");
           if (!supervised) {
             yield* t3.orchestrator.dispatch({
               type: "runtime-request.ask-user",
@@ -5545,14 +5563,12 @@ it.effect.each([true, false])(
               requestId,
             });
             yield* questions.react(threadId);
-            expect(yield* requestStatuses(t3, threadId), "the user still sees it").toEqual([
-              [requestId, "pending"],
-            ]);
+            expect(yield* held, "the user still sees it").toBe("pending");
           }
           yield* t3.send(threadId, "It is open", supervised ? "agent" : "user");
-          yield* t3.turnOf(threadId, 3);
+          yield* t3.turnOf(threadId, 4);
           yield* questions.react(threadId);
-          expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
+          expect(yield* held).toBe("cancel");
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),

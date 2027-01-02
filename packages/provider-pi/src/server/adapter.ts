@@ -2171,7 +2171,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           createdAt,
           resolvedAt: null,
           // One that expires by itself has no time for a coordinator.
-          ...(method === "confirm" || expiresAt !== null ? {} : askedOf(questions)),
+          ...(method === "confirm" || expiresAt !== null
+            ? {}
+            : askedOf([...questions, ...(askUser?.askedTogether ?? [])])),
         };
         const node: OrchestrationV2ExecutionNode = {
           id: nodeId,
@@ -5894,7 +5896,12 @@ function piAskUserSingleSelectQuestion(
   event: PiRpcRecord,
   toolArgs: ReadonlyMap<string, unknown>,
 ):
-  | { question: OrchestrationV2UserInputQuestion; customAnswerRoute: PiCustomAnswerRoute }
+  | {
+      question: OrchestrationV2UserInputQuestion;
+      customAnswerRoute: PiCustomAnswerRoute;
+      /** All questions of the tool call, which Pi shows one after another. */
+      askedTogether: ReadonlyArray<Pick<OrchestrationV2UserInputQuestion, "header" | "question">>;
+    }
   | undefined {
   const lines = event["options"];
   if (!Array.isArray(lines) || lines.length < 2) return undefined;
@@ -5933,6 +5940,13 @@ function piAskUserSingleSelectQuestion(
             };
           }),
         },
+        askedTogether: questions.map((other) => {
+          const decoded = rpivDecoded(other, Predicate.isObject);
+          return {
+            header: rpivField(decoded, "header") ?? "",
+            question: rpivField(decoded, "question") ?? "",
+          };
+        }),
         // The follow-up repeats the option lines; only its trailing instruction is localized.
         customAnswerRoute: {
           optionLines,

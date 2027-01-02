@@ -3185,6 +3185,22 @@ describe("PiAdapter", () => {
           questions: [{ question, options: [{ label: "Yes", description: "It is open" }] }],
         }),
         pi.select("ui-ask", question, ["1. Yes — It is open", "2. Type something."]),
+        pi.toolStart("ask-mixed", "ask_user_question", {
+          questions: [
+            {
+              question: "For the coordinator: who is first?",
+              options: [{ label: "Me", description: "This worker" }],
+            },
+            {
+              question: "May I delete the old files?",
+              options: [{ label: "No", description: "Keep them" }],
+            },
+          ],
+        }),
+        pi.select("ui-mixed", "For the coordinator: who is first?", [
+          "1. Me — This worker",
+          "2. Type something.",
+        ]),
       );
       const askedOf = (id: string) =>
         Effect.map(
@@ -3193,6 +3209,7 @@ describe("PiAdapter", () => {
         );
       assert.isUndefined(yield* askedOf("ui-token"));
       assert.equal(yield* askedOf("ui-ask"), "coordinator");
+      assert.isUndefined(yield* askedOf("ui-mixed"));
     }),
   );
 

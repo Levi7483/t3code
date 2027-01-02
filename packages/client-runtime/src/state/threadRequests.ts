@@ -372,6 +372,10 @@ export interface PendingThreadRequests {
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
 }
 
+/** A chat shows one question at a time, so the coordinator's must not hide the user's. */
+export const userFirst = (left: ThreadPendingUserInput, right: ThreadPendingUserInput) =>
+  Number(left.asksCoordinator === true) - Number(right.asksCoordinator === true);
+
 /** What a thread asks the user, for lists outside its own chat. */
 export const requestsForUser = (requests: PendingThreadRequests): PendingThreadRequests => ({
   ...requests,
@@ -618,7 +622,7 @@ export function derivePendingThreadRequests(
     });
   }
 
-  return { approvals, userInputs };
+  return { approvals, userInputs: [...userInputs].sort(userFirst) };
 }
 
 export function createQuestionHistoryProjector<

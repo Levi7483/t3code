@@ -75,6 +75,10 @@ type Role = "coordinator" | "worker";
 export const answeredAs = (role: Role, isSupervised: boolean): Role =>
   isSupervised ? "coordinator" : role;
 
+/** An answer to this question resolves it by itself, so one that is a message was to another. */
+const answersOtherRequest = ({ id }: OrchestrationV2ConversationMessage) =>
+  /^(async-answer|approval-feedback):/.test(id);
+
 /**
  * Whether the thread went on after the turn that asked this, or that turn is gone. Workers'
  * reports keep starting a coordinator's turns, so there only the user's message counts, and any
@@ -100,6 +104,7 @@ export const isOvertaken = (
         messages.some(
           (message) =>
             message.runId === run.id &&
+            !(askedOf !== undefined && answersOtherRequest(message)) &&
             someoneWrote(message, run, askedOf === "coordinator" ? "worker" : role),
         )),
   );
