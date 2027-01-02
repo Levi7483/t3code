@@ -139,6 +139,15 @@ Each decision that needs your answer shows its number and the total. **One-way d
 
 **Two-way door** marks a decision you can still change later at little cost. Those are under **Optional decisions**. You can keep or change them until you finish, or skip them. T3 Code never counts a skipped one as approved.
 
+Each card says in one line whether it needs your answer and why, then what the question is about, what the agent checked and what it doesn't know or didn't check. When there were real alternatives, you see all of them:
+
+- **Current** is what is built now. **Recommended** is what the agent advises, which can be another one.
+- Each option shows how much would change compared with what is built now, whether the agent would do it, and why. Select an option to read its pros, cons, risks and assumptions below the list. That alone saves nothing.
+- To accept what is built now, select **Approve**, or **Keep** if it can be undone. To ask for another option, select it and then **Save answer**. To ask for something else, select **In your own words**.
+- Select **Clear answer** to take back a saved answer before you finish.
+
+Decisions saved by an older version of T3 Code show less, and you can answer them in the same way.
+
 **Actions awaiting permission** lists steps that agents prepared and weren't allowed to take, such as installing a skill on this computer. Each shows what is prepared and why.
 
 - Select **Allow** for a step you want done. Steps that serve one purpose can be in a named group, which you can allow together with **Allow all**.
@@ -152,7 +161,7 @@ If you mark a pull request ready or merge it yourself before you finish, T3 Code
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
 - If you change a decision of a task without a pull request, such as research, the pull requests of the tasks that waited for it stay drafts too. If no task waited for it, you pick which pull requests to hold, or that you hold none, before you can finish.
 
-Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
+Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. It also looks for sensible alternatives that the agent didn't list. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
 To see one question at a time instead of one long page, turn on **Show interview questions one at a time** under **Settings → Appearance**. Saving an answer then takes you to the next question without one, and you can skip a question and return to it. **Overview** has the goal and any problems. **Summary** has your answers, the optional decisions, the actions awaiting permission, what is left for you and the pull requests, and is where you finish. An open explanation follows you: it closes when the next question has none. You can switch at any time without losing answers or your place.
 
