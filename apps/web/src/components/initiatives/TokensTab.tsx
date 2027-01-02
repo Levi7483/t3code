@@ -69,7 +69,7 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeUsage({
       environmentId,
-      input: { initiativeId: threadId, splitUnattributed: true },
+      input: { initiativeId: threadId, splitUnattributed: true, incomplete: true },
     }),
     m,
   );

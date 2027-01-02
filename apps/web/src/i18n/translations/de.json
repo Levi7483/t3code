@@ -13733,7 +13733,7 @@
   "fe1c103d7652bb48": "Worker",
   "ad759c2999a40358": "Gelöschter Worker",
   "33a41b6f2045d1a1": "Gelöschte Unterhaltung",
-  "552bf20c41f3ac48": "Einem Durchlauf kann mehreres fehlen. Die Spalten können daher zusammen mehr ergeben als die Zahl der Durchläufe.",
+  "5df3cf9cc4e427d6": "Einem Durchlauf kann mehreres fehlen, und er kann mehrere Modelle nutzen. Er kann daher in mehreren Zahlen stecken. Die Gesamtzahl zählt ihn einmal.",
   "ebccc16942d40b01": "Durchläufe",
   "5829a62d725ae492": "Gesamt",
   "db599a77ffa6912e": "Archiviert",

@@ -33,6 +33,7 @@ export class InitiativeUsageService extends Context.Service<
       rates: UsageRates,
       time?: boolean,
       splitUnattributed?: boolean,
+      incomplete?: boolean,
     ) => Effect.Effect<InitiativeUsage, InitiativeError>;
   }
 >()("t3/initiatives/InitiativeUsageService") {}
@@ -128,7 +129,7 @@ const make = Effect.gen(function* () {
   const boot = yield* Clock.currentTimeMillis;
 
   const read: InitiativeUsageService["Service"]["read"] = Effect.fn("InitiativeUsageService.read")(
-    function* (initiativeId, rates, time = false, splitUnattributed = false) {
+    function* (initiativeId, rates, time = false, splitUnattributed = false, incomplete = false) {
       // Written as the root thread index has it. A side chat has its source's root.
       const family = sql`
         SELECT thread_id FROM orchestration_v2_projection_threads
@@ -267,6 +268,7 @@ const make = Effect.gen(function* () {
       const deleted = new Set(rows.threads.filter((row) => row.deleted).map((row) => row.id));
       return initiativeUsageTotals({
         time,
+        incomplete,
         coordinatorId: initiativeId,
         threads: rows.threads.map(toThread),
         turns: rows.turns.map((row) => {

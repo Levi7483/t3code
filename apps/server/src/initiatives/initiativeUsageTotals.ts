@@ -58,6 +58,7 @@ export interface UsageTask {
 
 export interface UsageTotalsInput {
   readonly time: boolean;
+  readonly incomplete: boolean;
   readonly coordinatorId: ThreadId;
   readonly threads: ReadonlyArray<UsageThread>;
   readonly turns: ReadonlyArray<UsageTurn>;
@@ -127,6 +128,7 @@ interface Counts {
 /** Adds up what each turn used itself. Every turn lands in one kind, one model and one thread row. */
 export function initiativeUsageTotals({
   time,
+  incomplete,
   coordinatorId,
   threads: allThreads,
   turns,
@@ -278,14 +280,16 @@ export function initiativeUsageTotals({
     // Its counters describe a local command's output, not model work.
     if (usage?.localCommand === true) continue;
     const named = usage?.usageByModel?.map(({ model }) => model) ?? usage?.models ?? [];
-    const mainModel = (named.length === 1 ? named[0] : undefined) ?? turn.model;
+    const turnModels = named.length > 0 ? named : [turn.model ?? turn.requestedModel];
     const addGap = (
       gap: Parameters<typeof gaps.add>[3],
-      model = mainModel ?? turn.requestedModel,
+      ofModels: ReadonlyArray<string | null> = turnModels,
     ) => {
       const { providerInstanceId } = turn;
-      const source = { providerInstanceId, model: model === null ? null : modelName(model) };
-      gaps.add(turn, top, source, gap);
+      for (const model of ofModels) {
+        const source = { providerInstanceId, model: model === null ? null : modelName(model) };
+        gaps.add(turn, top, source, gap);
+      }
     };
     if (usage === null || usage.usageStatus === "unavailable") {
       notCounted.silentTurns += 1;
@@ -303,11 +307,15 @@ export function initiativeUsageTotals({
       if (kind === "unattributed") addGap("unattributedTurns");
     }
 
-    const count = (model: string | null, counts: Counts) => {
+    const count = (
+      model: string | null,
+      counts: Counts,
+      gapModels: typeof turnModels = [model],
+    ) => {
       if (counts.inputTokens + counts.outputTokens === 0) return;
       const name = model === null ? null : modelName(model);
       const amount = amountOf(turn, name, counts);
-      if (amount.unpricedTokens > 0 && rates.table.size > 0) addGap("unpricedTurns", name);
+      if (amount.unpricedTokens > 0 && rates.table.size > 0) addGap("unpricedTurns", gapModels);
       if (kind === "unattributed") addGap("unattributedTurns");
       add(total, amount);
       addTo(kinds, kind, amount);
@@ -332,12 +340,16 @@ export function initiativeUsageTotals({
       for (const { model, ...counts } of usage.usageByModel) count(model, counts);
       continue;
     }
-    count(reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model), {
-      inputTokens,
-      cachedInputTokens: usage.cachedInputTokens,
-      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
-      outputTokens,
-    });
+    count(
+      reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model),
+      {
+        inputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+        outputTokens,
+      },
+      turnModels,
+    );
     if (otherUsage !== undefined) {
       count(null, { ...otherUsage, cachedInputTokens: undefined, cacheCreationTokens: 0 });
     }
@@ -380,7 +392,7 @@ export function initiativeUsageTotals({
     threads: threadRows.slice(0, MAX_THREADS),
     otherThreads: { count: Math.max(0, threadRows.length - MAX_THREADS), total: others },
     notCounted,
-    ...(roles && !time ? { incomplete: gaps.result(threads, MAX_THREADS) } : {}),
+    ...(incomplete && roles && !time ? { incomplete: gaps.result(threads, MAX_THREADS) } : {}),
     pricesFrom: rates.table.size === 0 ? null : rates.fetchedAt,
   };
 }

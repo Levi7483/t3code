@@ -12947,7 +12947,7 @@
   "fe1c103d7652bb48": "Worker",
   "ad759c2999a40358": "Deleted worker",
   "33a41b6f2045d1a1": "Deleted conversation",
-  "552bf20c41f3ac48": "One turn can lack several things, so the columns can add up to more than its turns.",
+  "5df3cf9cc4e427d6": "A turn can lack several things or use several models, so it can be in more than one number. The total counts it once.",
   "ebccc16942d40b01": "Turns",
   "5829a62d725ae492": "Total",
   "db599a77ffa6912e": "Archived",

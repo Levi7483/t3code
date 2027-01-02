@@ -4136,13 +4136,18 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLastSeen.mark(input)),
             ),
-          [WS_METHODS.initiativeUsageRead]: ({ initiativeId, time, splitUnattributed }) =>
+          [WS_METHODS.initiativeUsageRead]: ({
+            initiativeId,
+            time,
+            splitUnattributed,
+            incomplete,
+          }) =>
             Effect.annotateCurrentSpan({ "initiative.id": initiativeId }).pipe(
               Effect.andThen(usage.rates),
               // Tokens are worth showing without a price.
               Effect.catchTags({ UsageReadError: () => Effect.succeed(UsageService.NO_RATES) }),
               Effect.flatMap((rates) =>
-                initiativeUsage.read(initiativeId, rates, time, splitUnattributed),
+                initiativeUsage.read(initiativeId, rates, time, splitUnattributed, incomplete),
               ),
             ),
           [WS_METHODS.initiativeRunHeldPullRequest]: (input) =>

@@ -13,7 +13,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { ENVIRONMENT_ID, type FakeDriver } from "../../../test/fakeEnvironment";
+import { CODEX_PROVIDER, ENVIRONMENT_ID, type FakeDriver } from "../../../test/fakeEnvironment";
 import { fakeInitiative, serveInitiative } from "../../../test/initiativeFixtures";
 import { openApp } from "../../../test/openApp";
 
@@ -69,6 +69,12 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   const silent = gaps(2, { silentTurns: 2, unattributedTurns: 2 });
   const unclear = gaps(1, { unclearHelperTurns: 1 });
   const codex = { providerInstanceId: "codex", model: "gpt-6.3-astra" };
+  // Two accounts can have the same name.
+  const accounts = ["codex", "codex_work"].map((instanceId) => ({
+    ...CODEX_PROVIDER,
+    instanceId,
+    displayName: "Work",
+  }));
   const unnamed = { providerInstanceId: null, model: null };
   const usage: InitiativeUsage = {
     incomplete: {
@@ -159,6 +165,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
     models: [{ model: "claude-opus-5-6", total: measured }],
   };
   using server = serveInitiative(initiative, [coordinator, builder, reviewer], {
+    providers: accounts,
     usage: (index) =>
       index === 1
         ? Effect.fail(
@@ -254,7 +261,12 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
     .elements()
     .map(({ textContent }) => textContent);
   expect(headers).toEqual(["Turns", "No count", "No kind of work", "Helpers unclear"]);
-  expect(cells("By provider and model", /^Codex · gpt-6.3-astra/)).toEqual(["2", "2", "2", "0"]);
+  expect(cells("By provider and model", /^Work \(codex\) · gpt-6.3-astra/)).toEqual([
+    "2",
+    "2",
+    "2",
+    "0",
+  ]);
   expect(cells("By provider and model", /^Provider not reported · Model not reported/)).toEqual([
     "1",
     "0",

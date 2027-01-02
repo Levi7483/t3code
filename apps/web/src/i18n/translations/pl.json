@@ -14409,7 +14409,7 @@
   "fe1c103d7652bb48": "Wątek roboczy",
   "ad759c2999a40358": "Usunięty wątek roboczy",
   "33a41b6f2045d1a1": "Usunięta rozmowa",
-  "552bf20c41f3ac48": "Jednej turze może brakować kilku rzeczy, więc suma kolumn może być większa niż liczba tur.",
+  "5df3cf9cc4e427d6": "Jednej turze może brakować kilku rzeczy, może też używać kilku modeli, więc może wystąpić w kilku liczbach. Suma liczy ją raz.",
   "ebccc16942d40b01": "Tury",
   "5829a62d725ae492": "Razem",
   "db599a77ffa6912e": "Zarchiwizowany",

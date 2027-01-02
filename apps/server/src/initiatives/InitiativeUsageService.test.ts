@@ -163,7 +163,8 @@ const makeUsageKit = Effect.fn("makeUsageKit")(function* (kit: InitiativeRunKit)
         }),
         ({ id }) => id,
       ),
-    read: (id: ThreadId, time = false, split = true) => usage.read(id, RATES, time, split),
+    read: (id: ThreadId, time = false, split = true, incomplete = true) =>
+      usage.read(id, RATES, time, split, incomplete),
   };
 });
 
@@ -601,6 +602,31 @@ it.effect("says what ran each incomplete turn, in which conversation, and counts
         },
         { threadId: initiativeId, gaps: gaps(1, { unpricedTurns: 1, unclearHelperTurns: 1 }) },
       ]);
+
+      // Without a reported model every gap is the requested model's. With two, it is both of theirs.
+      const other = yield* kit.worker("other", initiativeId);
+      const run = yield* kit.run(other);
+      yield* kit.turn(other, run, {
+        turnTokenUsage: { ...own(10, 0, 1), usageStatus: "partial" },
+        model: undefined,
+      });
+      yield* kit.turn(other, run, {
+        turnTokenUsage: { ...own(10, 0, 1), models: ["second", "unlisted"] },
+      });
+      const more = (yield* kit.read(initiativeId)).incomplete;
+      expect(more?.total.turns).toBe(6);
+      const lacking = { unpricedTurns: 1, unattributedTurns: 1 };
+      expect(more?.sources).toEqual(
+        expect.arrayContaining([
+          { ...source(instanceId, model), gaps: gaps(1, partial) },
+          { ...source(instanceId, "second"), gaps: gaps(1, lacking) },
+          {
+            ...source(instanceId, "unlisted"),
+            gaps: gaps(2, { ...lacking, unpricedTurns: 2 }),
+          },
+        ]),
+      );
+      expect((yield* kit.read(initiativeId, false, true, false)).incomplete).toBeUndefined();
       expect((yield* kit.read(initiativeId, true)).incomplete).toBeUndefined();
       expect((yield* kit.read(initiativeId, false, false)).incomplete).toBeUndefined();
     }),

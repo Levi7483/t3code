@@ -95,7 +95,7 @@ const gapThread = {
 /** Where the numbers are incomplete. Every list starts with the most silent and partial turns. */
 export const InitiativeUsageIncomplete = Schema.Struct({
   total: InitiativeUsageGaps,
-  /** A turn that lacks prices for several models is in the row of each. */
+  /** A turn that used several models is in the row of each. */
   sources: Schema.Array(
     Schema.Struct({ ...InitiativeUsageSource.fields, gaps: InitiativeUsageGaps }),
   ),
@@ -134,7 +134,7 @@ export const InitiativeUsage = Schema.Struct({
     /** Turns whose helpers may have used more than `helperTokens` says. Their totals are right. */
     unclearHelperTurns: NonNegativeInt,
   }),
-  /** Only with `splitUnattributed`, and without `time`. */
+  /** Only if asked for, with `splitUnattributed` and without `time`. */
   incomplete: Schema.optionalKey(InitiativeUsageIncomplete),
   /** Null when no price list could be loaded. */
   pricesFrom: Schema.NullOr(IsoDateTime),
@@ -145,5 +145,6 @@ export const InitiativeUsageInput = Schema.Struct({
   initiativeId: ThreadId,
   time: Schema.optionalKey(Schema.Boolean),
   splitUnattributed: Schema.optionalKey(Schema.Boolean),
+  incomplete: Schema.optionalKey(Schema.Boolean),
 });
 export type InitiativeUsageInput = typeof InitiativeUsageInput.Type;

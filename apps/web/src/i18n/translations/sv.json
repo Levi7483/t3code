@@ -13221,7 +13221,7 @@
   "fe1c103d7652bb48": "Arbetstråd",
   "ad759c2999a40358": "Borttagen arbetstråd",
   "33a41b6f2045d1a1": "Borttagen konversation",
-  "552bf20c41f3ac48": "En tur kan sakna flera saker, så kolumnerna kan tillsammans ge mer än antalet turer.",
+  "5df3cf9cc4e427d6": "En tur kan sakna flera saker eller använda flera modeller, så den kan ingå i flera tal. Totalen räknar den en gång.",
   "ebccc16942d40b01": "Turer",
   "5829a62d725ae492": "Totalt",
   "db599a77ffa6912e": "Arkiverad",

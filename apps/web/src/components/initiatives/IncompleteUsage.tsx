@@ -1,6 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeUsageGaps,
   InitiativeUsageIncomplete,
@@ -76,23 +76,24 @@ export function IncompleteUsage({
   const [expanded, setExpanded] = useState(false);
   const [shown, setShown] = useState(THREADS_PAGE);
   if (total.turns === 0) return null;
+  const entries = deriveProviderInstanceEntries(providers);
+  const accounts = Map.groupBy(entries, (entry) => entry.displayName);
   const names = new Map<string, string>(
-    deriveProviderInstanceEntries(providers).map((entry) => [entry.instanceId, entry.displayName]),
+    entries.map(({ instanceId, displayName }) => [
+      instanceId,
+      (accounts.get(displayName)?.length ?? 0) > 1 ? `${displayName} (${instanceId})` : displayName,
+    ]),
   );
   const sourceName = ({ providerInstanceId: id, model }: InitiativeUsageSource) =>
     [
       id === null ? gt`Provider not reported` : (names.get(id) ?? id),
       model ?? gt`Model not reported`,
     ].join(" · ");
-  // Two accounts can have the same name.
-  const sourceNames = (from: ReadonlyArray<InitiativeUsageSource>) => [
-    ...new Set(from.map(sourceName)),
-  ];
   const rows = threads.slice(0, shown).flatMap((thread): GapRow[] => [
     {
       key: thread.threadId,
       gaps: thread.gaps,
-      notes: sourceNames(thread.sources),
+      notes: thread.sources.map(sourceName),
       label:
         thread.threadId === coordinatorId ? (
           gt`The initiative's own chat`
@@ -106,7 +107,7 @@ export function IncompleteUsage({
       key: helper.threadId,
       gaps: helper.gaps,
       nested: true,
-      notes: sourceNames(helper.sources),
+      notes: helper.sources.map(sourceName),
       label: helper.deleted ? (
         <T>Deleted conversation</T>
       ) : (
@@ -151,7 +152,8 @@ export function IncompleteUsage({
         <>
           <p className="text-xs text-muted-foreground">
             <T>
-              One turn can lack several things, so the columns can add up to more than its turns.
+              A turn can lack several things or use several models, so it can be in more than one
+              number. The total counts it once.
             </T>
           </p>
           <GapTable

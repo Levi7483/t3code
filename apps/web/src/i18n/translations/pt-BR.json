@@ -13445,7 +13445,7 @@
   "fe1c103d7652bb48": "Thread de trabalho",
   "ad759c2999a40358": "Thread de trabalho excluída",
   "33a41b6f2045d1a1": "Conversa excluída",
-  "552bf20c41f3ac48": "Um turno pode ter várias informações faltando, então a soma das colunas pode passar do número de turnos.",
+  "5df3cf9cc4e427d6": "Um turno pode ter várias informações faltando ou usar vários modelos, então pode aparecer em mais de um número. O total o conta uma vez.",
   "ebccc16942d40b01": "Turnos",
   "5829a62d725ae492": "Total",
   "db599a77ffa6912e": "Arquivada",

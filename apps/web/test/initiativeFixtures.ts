@@ -249,6 +249,7 @@ export function serveInitiative(
     readonly usage?: (index: number) => Effect.Effect<InitiativeUsage, Error>;
     /** The project is a checkout of the repository that `pullRequest` is in, issues included. */
     readonly knowsRepository?: boolean;
+    readonly providers?: ReadonlyArray<unknown>;
   } = {},
 ) {
   useRequestResponses.setState({}, true);
@@ -259,6 +260,7 @@ export function serveInitiative(
       initiativeTasks: options.supportsTasks ?? true,
       initiativeLastSeen: options.lastSeen !== undefined,
       initiativeUsage: options.usage !== undefined,
+      ...(options.providers ? { providers: options.providers } : {}),
       acceptCommands: true,
       ...(options.knowsRepository
         ? { issues: true, withoutProjects: true, extraProjects: [WEBSITE_PROJECT] }

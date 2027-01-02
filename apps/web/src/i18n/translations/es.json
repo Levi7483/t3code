@@ -13493,7 +13493,7 @@
   "fe1c103d7652bb48": "Hilo de trabajo",
   "ad759c2999a40358": "Hilo de trabajo eliminado",
   "33a41b6f2045d1a1": "Conversación eliminada",
-  "552bf20c41f3ac48": "A un turno le pueden faltar varios datos, así que las columnas pueden sumar más que sus turnos.",
+  "5df3cf9cc4e427d6": "A un turno le pueden faltar varios datos o puede usar varios modelos, así que puede aparecer en más de una cifra. El total lo cuenta una vez.",
   "ebccc16942d40b01": "Turnos",
   "5829a62d725ae492": "Total",
   "db599a77ffa6912e": "Archivado",

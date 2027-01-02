@@ -13546,7 +13546,7 @@
   "fe1c103d7652bb48": "Fil de travail",
   "ad759c2999a40358": "Fil de travail supprimé",
   "33a41b6f2045d1a1": "Conversation supprimée",
-  "552bf20c41f3ac48": "Il peut manquer plusieurs choses à un même tour. La somme des colonnes peut donc dépasser le nombre de tours.",
+  "5df3cf9cc4e427d6": "Il peut manquer plusieurs choses à un tour, et il peut utiliser plusieurs modèles. Il peut donc figurer dans plusieurs chiffres. Le total le compte une fois.",
   "ebccc16942d40b01": "Tours",
   "5829a62d725ae492": "Total",
   "db599a77ffa6912e": "Archivé",
