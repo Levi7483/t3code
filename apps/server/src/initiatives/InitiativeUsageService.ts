@@ -283,12 +283,7 @@ const make = Effect.gen(function* () {
                     JOIN orchestration_v2_projection_subagents s ON s.subagent_id = task.value
                     WHERE s.child_thread_id IS NOT NULL
                   ) AS helpers,
-                  (
-                    SELECT json_group_array(s.child_thread_id)
-                    FROM orchestration_v2_projection_subagents s
-                    WHERE s.thread_id = r.thread_id AND s.run_id = r.run_id
-                      AND s.child_thread_id IS NOT NULL
-                  ) AS started,
+                  started.ids AS started,
                   json_type(m.payload_json, '$.delegatedCompletion') = 'object' AS "isResult",
                   (
                     SELECT MAX(json_array_length(c.payload_json, '$.files') > 0)
@@ -299,6 +294,12 @@ const make = Effect.gen(function* () {
                 LEFT JOIN orchestration_v2_projection_messages m ON m.message_id =
                   CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
                   AND m.thread_id = r.thread_id AND json_valid(m.payload_json)
+                LEFT JOIN (
+                  SELECT run_id, json_group_array(child_thread_id) AS ids
+                  FROM orchestration_v2_projection_subagents
+                  WHERE thread_id IN (${family}) AND child_thread_id IS NOT NULL
+                  GROUP BY run_id
+                ) AS started ON started.run_id = r.run_id
                 WHERE r.thread_id IN (${family}) AND r.thread_id <> ${initiativeId}
               `
                 : Effect.succeed([]),

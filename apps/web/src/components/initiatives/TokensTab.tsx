@@ -298,7 +298,9 @@ function Breakdown({
   const isLastPage = shown >= rows.length;
   const inferredAmount = (amount: InitiativeUsageAmount) =>
     amount.time
-      ? formatDuration(amount.time.agentMs, m)
+      ? amount.time.agentMs === 0
+        ? "0"
+        : formatDuration(amount.time.agentMs, m)
       : columns.hasCost && !isUnpriced(amount)
         ? formatUsd(amount.costUsd, locale)
         : formatTokens(tokensOf(amount), locale);

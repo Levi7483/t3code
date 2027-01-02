@@ -138,8 +138,11 @@ export function inferWorkKinds(
   const fromMessage = (run: RunEvidence, before: InitiativeWorkPhase | undefined) => {
     const { text, threadId, changedFiles } = run;
     const stage = stageOf(threadId);
-    if (stage !== undefined) return stage;
     const isFirst = run.ordinal === 1;
+    // "Code review screen" is a thing to build. Reading work doesn't change files.
+    const isTopic =
+      isFirst && changedFiles && stage !== "testing" && BUILD_ORDER.test(text.slice(0, 200));
+    if (stage !== undefined && !isTopic) return stage;
     if (RESEARCH.test(text) && changedFiles !== true) return "research";
     if (isFirst && (/^fix\b/iu.test(titleOf(threadId)) || /\breproduce\b/iu.test(text)))
       return "fixing";
@@ -169,8 +172,7 @@ export function inferWorkKinds(
     }
     if (TAKE_IN.test(head) || BUILD_ORDER.test(head) || APPROVAL.test(head))
       return "implementation";
-    // Work went on, but the message doesn't say on what.
-    return before === "planning" ? "implementation" : undefined;
+    return undefined;
   };
 
   const kindOf = (run: RunEvidence, before: InitiativeWorkPhase | undefined) => {
@@ -185,7 +187,9 @@ export function inferWorkKinds(
       if (isReview || stages.includes("testing")) {
         // The message leaves a long result out. Changing files after a review means it found something.
         if (finds(head) || (isReview && run.changedFiles && !CLEAN.test(head))) {
-          return before === "planning" ? before : "fixing";
+          // It judged the plan, or the first work done on it.
+          if (before === "planning") return run.changedFiles ? undefined : before;
+          return "fixing";
         }
       } else if (stages.includes("planning")) {
         return run.changedFiles ? "implementation" : "planning";
@@ -209,7 +213,8 @@ export function inferWorkKinds(
     if (before === "implementation" && run.startedIds.some((id) => stageOf(id) === "review")) {
       return undefined;
     }
-    return before === "planning" && run.changedFiles ? "implementation" : before;
+    // Changed files don't fit a plan, and nothing says what they were for.
+    return before === "planning" && run.changedFiles ? undefined : before;
   };
 
   for (const entries of threads.values()) {

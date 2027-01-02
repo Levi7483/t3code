@@ -8,7 +8,7 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
 import type {
@@ -28,6 +28,7 @@ import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { DELETED_THREAD_CONTENT_TABLES } from "../orchestration-v2/ProjectionMaintenance.ts";
 import saveOlderTurns from "../persistence/ForkMigrations/193_InitiativeWorkMarks.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
+import { inferWorkKinds, type RunEvidence } from "./inferredWorkKinds.ts";
 import * as InitiativeUsageService from "./InitiativeUsageService.ts";
 
 /**
@@ -878,3 +879,56 @@ it.effect("infers a missing kind from the conversation, and never replaces a rec
     }),
   ),
 );
+
+it("infers no kind that the turn itself doesn't support", () => {
+  const thread = (title: string) => [ThreadId.make(title), { title, role: null }] as const;
+  const threads = new Map(
+    ["Landing page", "Code review screen", "Review of the landing page"].map(thread),
+  );
+  const turn = (
+    title: string,
+    ordinal: number,
+    text: string,
+    rest: Partial<RunEvidence> = {},
+  ): RunEvidence => ({
+    runId: RunId.make(`${title}:${ordinal}`),
+    threadId: ThreadId.make(title),
+    ordinal,
+    text,
+    hasMessage: true,
+    source: "message",
+    helperIds: [],
+    startedIds: [],
+    changedFiles: true,
+    ...rest,
+  });
+  const afterPlanning = (next: RunEvidence) =>
+    inferWorkKinds(
+      [turn("Landing page", 1, "Plan it."), next],
+      threads,
+      new Map([[RunId.make("Landing page:1"), "planning"]]),
+    ).get(next.runId);
+
+  expect(afterPlanning(turn("Landing page", 2, "The branch is called spring."))).toBeUndefined();
+  expect(
+    afterPlanning(turn("Landing page", 2, "Background command", { source: "continuation" })),
+  ).toBeUndefined();
+  const verdict = {
+    source: "helper-result",
+    helperIds: [ThreadId.make("Review of the landing page")],
+  } as const;
+  expect(
+    afterPlanning(turn("Landing page", 2, "Needs changes. Fix the form.", verdict)),
+  ).toBeUndefined();
+  expect(
+    afterPlanning(
+      turn("Landing page", 2, "Needs changes. Step 2 is missing.", {
+        ...verdict,
+        changedFiles: false,
+      }),
+    ),
+  ).toBe("planning");
+
+  const screen = turn("Code review screen", 1, "Implement the code review screen.");
+  expect(inferWorkKinds([screen], threads, new Map()).get(screen.runId)).toBe("implementation");
+});
