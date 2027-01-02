@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { GitCommandError } from "@t3tools/contracts/git";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -4184,7 +4185,7 @@ describe("initiative disk cleanup", () => {
     id: ThreadId.make("helper"),
     lineage: { ...thread.lineage, parentThreadId: thread.id },
   });
-  it.live("allows a settled descendant but protects an active one", () =>
+  it.live("allows idle descendants of a settled worker but protects pending work", () =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, worktree, setThreads } = yield* cleanupFixture();
@@ -4192,7 +4193,27 @@ describe("initiative disk cleanup", () => {
         setThreads([thread, helper(thread)]);
         const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
         expect((yield* inspect).status).toBe("preview");
-        setThreads([thread, { ...helper(thread), status: "running" }]);
+        const idle = { ...helper(thread), settledAt: null };
+        setThreads([thread, idle]);
+        expect((yield* inspect).status).toBe("preview");
+        setThreads([
+          thread,
+          {
+            ...idle,
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("pending"),
+              kind: "command",
+              createdAt: at(0),
+            },
+          },
+        ]);
+        expect((yield* inspect).status).toBe("kept");
+        setThreads([
+          thread,
+          { ...idle, latestUserMessageAt: DateTime.makeUnsafe(yield* Clock.currentTimeMillis) },
+        ]);
+        expect((yield* inspect).status).toBe("kept");
+        setThreads([thread, { ...idle, status: "running" }]);
         expect((yield* inspect).status).toBe("kept");
       }),
     ),
@@ -4211,6 +4232,12 @@ describe("initiative disk cleanup", () => {
           '{"name":"@demo/icons","version":"1.0.0"}',
         );
         yield* fs.writeFileString(pkg + "/logo.png", "asset");
+        const nested = pkg + "/fixtures/node_modules/@fixtures/demo";
+        yield* fs.makeDirectory(nested, { recursive: true });
+        yield* fs.writeFileString(nested + "/package.json", '{"name":"@fixtures/demo"}');
+        yield* fs.makeDirectory(install + "/.vitest-cache");
+        const manifest = install + "/.vitest-cache/_manifest-root-1234abcd.json";
+        yield* fs.writeFileString(manifest, '{"root":"/repo","modules":{}}');
         yield* fs.writeFileString(install + "/.pnpm-workspace-state-v1.json", "{}");
         yield* fs.makeDirectory(install + "/.cache");
         const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
@@ -4221,6 +4248,17 @@ describe("initiative disk cleanup", () => {
         });
         yield* fs.writeFileString(install + "/.cache/profiling.har", "keep");
         expect((yield* inspect).reason).toContain("profiling.har");
+        yield* fs.remove(install + "/.cache/profiling.har");
+        yield* fs.writeFileString(manifest, '{"notes":"keep"}');
+        expect((yield* inspect).reason).toContain("_manifest-root");
+        yield* fs.remove(manifest);
+        yield* fs.makeDirectory(install + "/my-notes");
+        yield* fs.writeFileString(
+          install + "/my-notes/package.json",
+          '{"name":"my-notes","version":"1.0.0"}',
+        );
+        yield* fs.writeFileString(install + "/my-notes/recording.mov", "keep");
+        expect((yield* inspect).reason).toContain("my-notes/");
         expect(yield* fs.readFileString(pkg + "/logo.png")).toBe("asset");
       }),
     ),

@@ -148,10 +148,33 @@ const decodePackage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       name: Schema.String,
-      version: Schema.NonEmptyString,
+      version: Schema.optional(Schema.NonEmptyString),
     }),
   ),
 );
+const cacheObject = Schema.Record(Schema.String, Schema.Unknown);
+const decodeCache = Schema.decodeUnknownEffect(Schema.fromJsonString(cacheObject));
+function toolCacheFormat(relative: string) {
+  switch (relative) {
+    case ".cache/check-changed.json":
+      return Schema.Struct({ key: Schema.String, summary: Schema.Array(Schema.String) });
+    case ".vitest-cache/_metadata.json":
+      return Schema.Struct({ lockfileHash: Schema.String });
+    case ".vite/deps/package.json":
+      return Schema.Struct({ type: Schema.Literal("module") });
+    case ".vite/deps/_metadata.json":
+      return Schema.Struct({ hash: Schema.String, optimized: cacheObject });
+  }
+  if (/^\.vitest-cache\/_manifest-[\w.-]+-[a-f0-9]{8}\.json$/.test(relative))
+    return Schema.Struct({ root: Schema.String, modules: cacheObject });
+  if (/^\.vite\/vitest\/[a-f0-9]{40}\/results\.json$/.test(relative))
+    return Schema.Struct({ version: Schema.Number, projects: cacheObject });
+  if (/^\.vite\/task-cache\/v\d+\/last-summary\.json$/.test(relative))
+    return Schema.Struct({ tasks: Schema.Array(cacheObject) });
+  if (/^(?:\.vite\/task-cache\/v\d+\/cache|\.pnpm-store\/v\d+\/index)\.db$/.test(relative))
+    return "sqlite";
+  return undefined;
+}
 const possibleEvidence =
   /transcript|recording|audit|evidence|screenshot|proof|^\.t3$|^\.env|\.(?:webm|mov|mp4|mkv|avi|jsonl|ndjson|sqlite|log|wav|m4a|mp3|gif|png|jpe?g|webp|har|pdf|db|sqlite3|zip|patch|csv|md|json)$/i;
 const CACHE_TAG_MAX_BYTES = 4096n;
@@ -617,6 +640,53 @@ const make = Effect.gen(function* () {
           })),
         );
       const packageDirs = new Set<string>();
+      const pnpm =
+        preview && folders && (yield* fs.exists(path.join(root, "node_modules", ".pnpm")));
+      const pnpmInstalls = new Set<string>();
+      const toolCache = Effect.fnUntraced(
+        function* (target: string) {
+          const install = folders?.find(
+            (folder) => path.basename(folder) === "node_modules" && inside(folder, target),
+          );
+          if (!install) return false;
+          const relative = path.relative(install, target).split(path.sep).join("/");
+          // Vite bundles can have names like audit-XXXXXXXX.js. Require the exact chunk in its index.
+          const chunk = /^\.vite\/deps\/([\w.-]+-[\w-]{8})\.js(?:\.map)?$/.exec(relative)?.[1];
+          if (chunk) {
+            const index = path.join(path.dirname(target), "_metadata.json");
+            const info = yield* fs.lstat(index);
+            if (
+              info.type !== "File" ||
+              info.size > 16n * 1024n * 1024n ||
+              (yield* fs.lstat(target)).type !== "File"
+            )
+              return false;
+            const data = yield* decodeCache(yield* fs.readFileString(index));
+            return (
+              Schema.is(cacheObject)(data.chunks) &&
+              Schema.is(cacheObject)(data.chunks[chunk]) &&
+              data.chunks[chunk].file === chunk + ".js"
+            );
+          }
+          const format = toolCacheFormat(relative);
+          if (!format) return false;
+          const stat = yield* fs.lstat(target);
+          if (stat.type !== "File") return false;
+          if (format === "sqlite") {
+            const file = yield* fs.open(target);
+            const header = yield* file.readAlloc(16);
+            return (
+              Option.isSome(header) &&
+              Buffer.from(header.value).toString("latin1") === "SQLite format 3\0"
+            );
+          }
+          if (stat.size > 16n * 1024n * 1024n) return false;
+          const data = yield* decodeCache(yield* fs.readFileString(target));
+          return Schema.is(format)(data);
+        },
+        Effect.scoped,
+        Effect.orElseSucceed(() => false),
+      );
       const installedPackage = Effect.fnUntraced(
         function* (target: string) {
           const name = path.basename(target);
@@ -630,12 +700,22 @@ const make = Effect.gen(function* () {
             path.basename(store) === ".pnpm" &&
             path.basename(install) === "node_modules" &&
             folders?.includes(install);
-          if (!folders?.includes(modules) && !virtual) return false;
+          const nested = packageDirs.has(path.dirname(modules));
+          // pnpm links top-level packages. A loose directory there can hold personal files.
+          if (
+            !nested &&
+            !virtual &&
+            (pnpm || pnpmInstalls.has(modules) || !folders?.includes(modules))
+          )
+            return false;
           const manifest = path.join(target, "package.json");
           const stat = yield* fs.lstat(manifest);
           if (stat.type !== "File" || stat.size > 1024n * 1024n) return false;
           const pkg = yield* decodePackage(yield* fs.readFileString(manifest));
-          return pkg.name === (scoped ? path.basename(parent) + "/" + name : name);
+          return (
+            (nested || pkg.version !== undefined) &&
+            pkg.name === (scoped ? path.basename(parent) + "/" + name : name)
+          );
         },
         Effect.orElseSucceed(() => false),
       );
@@ -703,6 +783,11 @@ const make = Effect.gen(function* () {
           if (preview && folders) {
             const name = path.basename(result.target);
             const parent = path.dirname(result.target);
+            if (
+              name === "node_modules" &&
+              (result.names.includes(".pnpm") || result.names.includes(".modules.yaml"))
+            )
+              pnpmInstalls.add(result.target);
             // Package assets often look like evidence. Only a matching manifest in an install
             // layout identifies a package. Caches inside one still need inspection.
             const packaged =
@@ -715,7 +800,12 @@ const make = Effect.gen(function* () {
               folders.includes(parent) &&
               path.basename(parent) === "node_modules" &&
               (name === ".pnpm-workspace-state-v1.json" || name === ".package-lock.json");
-            if (!packaged && !metadata && possibleEvidence.test(name))
+            if (
+              !packaged &&
+              !metadata &&
+              possibleEvidence.test(name) &&
+              !(yield* toolCache(result.target))
+            )
               return {
                 bytes: null,
                 reason:
@@ -1966,18 +2056,21 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         for (const member of group) {
           if (
-            member.settledAt === null ||
+            (member === thread && member.settledAt === null) ||
             member.settledOverride === "active" ||
             (member.handoff !== undefined && member.handoff.state !== "failed") ||
             member.pinnedAt !== null ||
             member.snoozedUntil !== null
           )
-            return kept("Worker and helpers must be settled, unpinned and not snoozed.");
+            return kept("Settle the worker and keep it and its helpers unpinned and unsnoozed.");
           if (
             !storageCleanupThreadIdle(member, now, settings) ||
             pendingSettleScripts.has(member.id) ||
             now -
-              Math.max(DateTime.toEpochMillis(member.settledAt), storageCleanupActivityAt(member)) <
+              Math.max(
+                member.settledAt === null ? 0 : DateTime.toEpochMillis(member.settledAt),
+                storageCleanupActivityAt(member),
+              ) <
               SETTLE_SCRIPT_GRACE_MS
           )
             return kept("Worker or helper is active, recently settled or has pending work.");
