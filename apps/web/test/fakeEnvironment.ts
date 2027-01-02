@@ -815,6 +815,8 @@ export function installFakeEnvironment(
     readonly initiativeTasks?: boolean;
     /** The server keeps what the user last saw of each initiative. */
     readonly initiativeLastSeen?: boolean;
+    /** The server says what each worker is doing. */
+    readonly initiativeWorkerStages?: boolean;
     /** The server adds up an initiative's tokens. */
     readonly initiativeUsage?: boolean;
     /** The user approves an initiative's tasks before their workers start. */
@@ -840,6 +842,7 @@ export function installFakeEnvironment(
     ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
     ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
     ...(options?.initiativeLastSeen ? { initiativeLastSeen: true } : {}),
+    ...(options?.initiativeWorkerStages ? { initiativeWorkerStages: true } : {}),
     ...(options?.initiativeUsage ? { initiativeUsage: true } : {}),
     ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),

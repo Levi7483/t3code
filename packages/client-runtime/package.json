@@ -27,6 +27,7 @@
     "./initiative-run": "./src/initiativeRun.ts",
     "./initiative-task-list": "./src/initiativeTaskList.ts",
     "./initiative-task-stage": "./src/initiativeTaskStage.ts",
+    "./initiative-worker-stage": "./src/initiativeWorkerStage.ts",
     "./browser-address-edit": "./src/browserAddressEdit.ts",
     "./list-format": "./src/listFormat.ts",
     "./read-aloud": "./src/readAloud.ts",

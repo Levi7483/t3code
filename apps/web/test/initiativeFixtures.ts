@@ -23,6 +23,7 @@ import {
   type InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
 import type { InitiativeUsage } from "@t3tools/contracts/initiativeUsage";
+import type { InitiativeWorkerStage } from "@t3tools/contracts/initiativeWorkerStage";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
@@ -245,6 +246,8 @@ export function serveInitiative(
       save: Effect.Effect<InitiativeLastSeen>,
       index: number,
     ) => Effect.Effect<InitiativeLastSeen, Error>;
+    /** What its workers' runs report. Left out, the server is too old to say. */
+    readonly stages?: () => Stream.Stream<ReadonlyArray<InitiativeWorkerStage>, Error>;
     /** Answers the nth read of its tokens. Left out, the server is too old to add them up. */
     readonly usage?: (index: number) => Effect.Effect<InitiativeUsage, Error>;
     /** The project is a checkout of the repository that `pullRequest` is in, issues included. */
@@ -258,6 +261,7 @@ export function serveInitiative(
       initiatives: true,
       initiativeTasks: options.supportsTasks ?? true,
       initiativeLastSeen: options.lastSeen !== undefined,
+      initiativeWorkerStages: options.stages !== undefined,
       initiativeUsage: options.usage !== undefined,
       acceptCommands: true,
       ...(options.knowsRepository
@@ -360,6 +364,7 @@ export function serveInitiative(
       return options.readLastSeen?.(live) ?? live;
     }),
   );
+  stack.use(answerRpc(WS_METHODS.initiativeWorkerStagesSubscribe, () => options.stages!()));
   let usageReads = 0;
   stack.use(
     answerRpc(WS_METHODS.initiativeUsageRead, () =>

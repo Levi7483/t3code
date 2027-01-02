@@ -184,6 +184,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as InitiativeService from "./initiatives/InitiativeService.ts";
 import * as InitiativeLastSeenService from "./initiatives/InitiativeLastSeenService.ts";
+import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
@@ -3487,6 +3488,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
+        const initiativeStore = yield* InitiativeStore.InitiativeStore;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeUsage = yield* InitiativeUsageService.InitiativeUsageService;
         const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
@@ -4136,6 +4138,8 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLastSeen.mark(input)),
             ),
+          [WS_METHODS.initiativeWorkerStagesSubscribe]: (input) =>
+            initiativeStore.workerStages(input.initiativeId),
           [WS_METHODS.initiativeUsageRead]: ({ initiativeId, time, splitUnattributed }) =>
             Effect.annotateCurrentSpan({ "initiative.id": initiativeId }).pipe(
               Effect.andThen(usage.rates),

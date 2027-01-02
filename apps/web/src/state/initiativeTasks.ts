@@ -9,6 +9,10 @@ import {
   initiativeTaskRows,
   type InitiativeTaskRow,
 } from "@t3tools/client-runtime/initiative-task-list";
+import {
+  initiativeWorkerActivity,
+  type InitiativeWorkerActivity,
+} from "@t3tools/client-runtime/initiative-worker-stage";
 import { parseThreadKey } from "@t3tools/client-runtime/state/entities";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -156,6 +160,38 @@ export const initiativeWorkerGroupsAtom = Atom.family((key: string) => {
         get(environmentThreadShells.childThreadInputsAtom(scopeThreadRef(environmentId, workerId))),
     ),
   );
+});
+
+const initiativeWorkerStagesSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeWorkerStages === true,
+  ),
+);
+
+/** What each worker that is at work does now, by its thread. */
+export const initiativeWorkerActivitiesAtom = Atom.family((key: string) => {
+  const threadRef = parseThreadKey(key);
+  const { environmentId, threadId: initiativeId } = threadRef;
+  return Atom.make((get): ReadonlyMap<ThreadId, InitiativeWorkerActivity> => {
+    const stages = get(initiativeWorkerStagesSupportedAtom(environmentId))
+      ? get(
+          serverEnvironment.initiativeWorkerStagesLive({ environmentId, input: { initiativeId } }),
+        )
+      : null;
+    // A failed read still has the stages from before it, which may be over.
+    const reported = stages?._tag === "Success" ? stages.value : [];
+    const family = get(environmentThreadShells.descendantSubagentsAtom(threadRef));
+    const working = get(initiativeWorkerGroupsAtom(key)).find(({ group }) => group === "working");
+    return new Map(
+      working?.workers.map(({ shell }) => [
+        shell.id,
+        initiativeWorkerActivity(shell, family, reported),
+      ]),
+    );
+    // By value, so one worker's change leaves the other rows alone.
+  }).pipe(Atom.withEquality<ReadonlyMap<ThreadId, InitiativeWorkerActivity>>(Equal.equals));
 });
 
 const taskRows = (

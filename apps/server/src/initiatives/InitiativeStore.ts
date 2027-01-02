@@ -8,6 +8,7 @@ import {
   INITIATIVE_MEMORY_MAX_CHARS,
 } from "@t3tools/contracts/initiative";
 import type { InitiativeWorkPhase } from "@t3tools/contracts/initiativeUsage";
+import type { InitiativeWorkerStage } from "@t3tools/contracts/initiativeWorkerStage";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -91,13 +92,18 @@ export class InitiativeStore extends Context.Service<
       readonly text: string;
       readonly replaces?: string | undefined;
     }) => Effect.Effect<{ readonly characters: number }, InitiativeError>;
-    /** Saves what kind of work a worker's run does. A run with two kinds is mixed. */
+    /**
+     * Saves what kind of work a worker's run does, and since when. Repeating the last kind keeps its
+     * time, and going back to an earlier one starts anew. A run with two kinds is mixed.
+     */
     readonly markWork: (input: {
       readonly id: ThreadId;
       readonly workerId: ThreadId;
       readonly runId: RunId;
       readonly phase: InitiativeWorkPhase;
     }) => Effect.Effect<void, InitiativeError>;
+    /** What each unfinished run reported last, and again whenever one reports something else. */
+    readonly workerStages: (id: ThreadId) => Stream.Stream<ReadonlyArray<InitiativeWorkerStage>>;
     /** Removes what is saved for a deleted coordinator or worker. Safe to repeat. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, InitiativeError>;
     /** Signals every change from when this is run, so read after it and nothing is missed. */
@@ -156,6 +162,7 @@ const make = Effect.gen(function* () {
   const memoryLock = yield* KeyedLock.make<ThreadId>();
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
+  const workMarks = yield* PubSub.sliding<void>(1);
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
 
   // Only an archive that a crash cut short is still marked when the server starts.
@@ -446,12 +453,68 @@ const make = Effect.gen(function* () {
             "A subagent from an earlier turn is still running, and T3 Code can't tell its calls from yours. No phase was saved. Go on with your work.",
         });
       }
-      yield* sql`
-        INSERT OR IGNORE INTO initiative_work_marks (run_id, kind, coordinator_thread_id, created_at)
-        VALUES (${runId}, ${phase}, ${id}, ${yield* now})
-      `.pipe(Effect.mapError(saveFailed));
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const [latest] = yield* sql<{ readonly phase: string; readonly startedAt: string }>`
+              SELECT kind AS phase, created_at AS "startedAt" FROM initiative_work_marks
+              WHERE run_id = ${runId} ORDER BY created_at DESC, rowid DESC LIMIT 1
+            `;
+            if (latest?.phase === phase) return;
+            // Always later than the one before, as only the time tells which phase is the newest.
+            const now = yield* DateTime.now;
+            const startedAt =
+              latest === undefined
+                ? now
+                : DateTime.max(
+                    now,
+                    DateTime.add(DateTime.makeUnsafe(latest.startedAt), { milliseconds: 1 }),
+                  );
+            yield* sql`
+              INSERT INTO initiative_work_marks (run_id, kind, coordinator_thread_id, created_at)
+              VALUES (${runId}, ${phase}, ${id}, ${DateTime.formatIso(startedAt)})
+              ON CONFLICT (run_id, kind) DO UPDATE SET created_at = excluded.created_at
+            `;
+          }),
+        )
+        .pipe(
+          Effect.mapError(saveFailed),
+          Effect.andThen(PubSub.publish(workMarks, undefined)),
+          // A call that is cut off must not keep a saved phase from the clients.
+          Effect.uninterruptible,
+        );
     },
   );
+
+  const readWorkerStages = Effect.fn("InitiativeStore.readWorkerStages")(
+    function* (id: ThreadId) {
+      const marks = yield* sql<InitiativeWorkerStage>`
+        SELECT mark.run_id AS "runId", mark.kind AS phase, mark.created_at AS "startedAt"
+        FROM initiative_work_marks AS mark
+        JOIN orchestration_v2_projection_runs AS run ON run.run_id = mark.run_id
+        WHERE mark.coordinator_thread_id = ${id}
+          AND run.status IN ('preparing', 'starting', 'running', 'waiting')
+        ORDER BY mark.created_at, mark.rowid
+      `;
+      const latest = new Map(marks.map((mark) => [mark.runId, mark]));
+      return marks.filter((mark) => latest.get(mark.runId) === mark);
+    },
+    // No stage is better than an old one, and the next report reads again.
+    Effect.catch((cause) =>
+      Effect.as(Effect.logWarning("Could not read what an initiative's workers do", { cause }), []),
+    ),
+  );
+
+  // A run's end needs no signal: clients use only the stage of the run that a worker has now.
+  const workerStages: InitiativeStore["Service"]["workerStages"] = (id) =>
+    Stream.unwrap(
+      Effect.map(PubSub.subscribe(workMarks), (marked) =>
+        Stream.concat(
+          Stream.fromEffect(readWorkerStages(id)),
+          Stream.mapEffect(Stream.fromSubscription(marked), () => readWorkerStages(id)),
+        ).pipe(Stream.changes),
+      ),
+    );
 
   const deleteForThread: InitiativeStore["Service"]["deleteForThread"] = Effect.fn(
     "InitiativeStore.deleteForThread",
@@ -514,6 +577,7 @@ const make = Effect.gen(function* () {
     saveMemory,
     writeMemory,
     markWork,
+    workerStages,
     deleteForThread,
     subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });

@@ -319,6 +319,7 @@ export const make = Effect.gen(function* () {
       scheduledTaskGateScripts: true,
       initiatives: true,
       initiativeLastSeen: true,
+      initiativeWorkerStages: true,
       initiativeUsage: true,
       initiativeTasks: true,
       initiativeLinear: true,

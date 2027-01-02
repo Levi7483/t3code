@@ -589,6 +589,7 @@ import {
   InitiativeTaskUpdateInput,
 } from "./initiativeTask.ts";
 import { InitiativeUsage, InitiativeUsageInput } from "./initiativeUsage.ts";
+import { InitiativeWorkerStage, InitiativeWorkerStagesInput } from "./initiativeWorkerStage.ts";
 import {
   SecretRequestAnswerInput,
   SecretRequestError,
@@ -818,6 +819,7 @@ export const WS_METHODS = {
   initiativesDelete: "initiatives.delete",
   initiativeLastSeenSubscribe: "initiativeLastSeen.subscribe",
   initiativeLastSeenMark: "initiativeLastSeen.mark",
+  initiativeWorkerStagesSubscribe: "initiativeWorkerStages.subscribe",
   initiativeUsageRead: "initiativeUsage.read",
   initiativeRunHeldPullRequest: "initiativeRun.heldPullRequest",
   initiativeRunSubscribe: "initiativeRun.subscribe",
@@ -2931,6 +2933,13 @@ const WsInitiativeLastSeenMarkRpc = Rpc.make(WS_METHODS.initiativeLastSeenMark, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeWorkerStagesSubscribeRpc = Rpc.make(WS_METHODS.initiativeWorkerStagesSubscribe, {
+  payload: InitiativeWorkerStagesInput,
+  success: Schema.Array(InitiativeWorkerStage),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsInitiativeUsageReadRpc = Rpc.make(WS_METHODS.initiativeUsageRead, {
   payload: InitiativeUsageInput,
   success: InitiativeUsage,
@@ -3357,6 +3366,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesDeleteRpc,
   WsInitiativeLastSeenSubscribeRpc,
   WsInitiativeLastSeenMarkRpc,
+  WsInitiativeWorkerStagesSubscribeRpc,
   WsInitiativeUsageReadRpc,
   WsInitiativeRunHeldPullRequestRpc,
   WsInitiativeRunSubscribeRpc,
