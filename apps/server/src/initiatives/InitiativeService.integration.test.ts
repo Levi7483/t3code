@@ -10874,6 +10874,16 @@ it.effect(
           yield* plainText.sweep;
           yield* questions.sweep;
           const answered = yield* t3.turnOf(importing.turn.threadId, 2);
+          yield* runs.record({
+            threadId: answered.turn.threadId,
+            source: "agent",
+            question: `${FORMAT_QUESTION.question}\n\n${FORMAT_QUESTION.context}`,
+            context: "Users have files in both formats.",
+            choice: FORMAT_QUESTION.options[0]!.label,
+            reason: "Nobody loses a file.",
+            confidence: "low",
+            undoable: true,
+          });
           yield* run.finish(answered);
           yield* t3.finish(yield* coordinator);
 
