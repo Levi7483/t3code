@@ -250,13 +250,7 @@ const make = Effect.gen(function* () {
         (yield* projections.getRun(threadId, askingId)) ??
         null;
       if (
-        !isOvertaken(
-          asking,
-          runs,
-          messages,
-          answeredAs(role, isSupervised),
-          askedOf === "coordinator",
-        ) &&
+        !isOvertaken(asking, runs, messages, answeredAs(role, isSupervised), askedOf) &&
         (isSupervised ||
           (!(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
             !(yield* hasClosedWorker(threadId, membership))))

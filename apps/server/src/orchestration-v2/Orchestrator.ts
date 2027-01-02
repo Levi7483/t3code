@@ -6511,7 +6511,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (request) => request.status === "pending",
       );
       const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
+        (request) =>
+          request.kind !== "user_input" ||
+          request.responseCapability.type !== "message" ||
+          // The user hasn't been shown it, so settling can't be their answer.
+          request.askedOf === "coordinator",
       );
       // Settling detaches the provider session, which ends the work running inside it. Hold for
       // the work auto-settle waits on. Delegated tasks run in their own thread and survive.

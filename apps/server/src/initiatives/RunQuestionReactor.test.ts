@@ -1119,15 +1119,50 @@ it.effect("the coordinator is still told when the worker's task ends with the qu
   ),
 );
 
-it.effect("a worker that asks the user something too leaves no question to the coordinator", () =>
-  withCoordinatorQuestions(({ worker, ask, asks, questions, requestOf }) =>
+it.effect("a worker can wait for the coordinator and the user at the same time", () =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, asks, questions, requestOf }) =>
     Effect.gen(function* () {
       const first = yield* ask(worker, { plainText: true, forCoordinator: true });
       yield* questions.handle(first.event);
-      expect(yield* asks(worker.id)).toBe("coordinator");
       const second = yield* ask(worker, { capability: "live" });
       yield* questions.handle(second.event);
-      expect((yield* requestOf(first)).askedOf).toBe("user");
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("user");
+      expect((yield* requestOf(first)).askedOf).toBe("coordinator");
+      const { pendingRuntimeRequest } = (yield* orchestrator.getThreadShell(worker.id))!;
+      expect(pendingRuntimeRequest?.id, "the user sees only their own").toBe(second.requestId);
+    }),
+  ),
+);
+
+it.effect("settling a worker can't cancel a question that the user hasn't seen", () =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, questions, requestOf }) =>
+    Effect.gen(function* () {
+      const asked = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(asked.event);
+      yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle"),
+          threadId: worker.id,
+        }),
+      );
+      expect(yield* requestOf(asked)).toMatchObject({ status: "pending", askedOf: "coordinator" });
+    }),
+  ),
+);
+
+it.effect("a question goes on at once when the coordinator's queue is held", () =>
+  withCoordinatorQuestions(({ worker, initiativeId, orchestrator, ask, asks, questions }, kit) =>
+    Effect.gen(function* () {
+      const { event, requestId } = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(event);
+      const { messages, runs, thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      const { runId } = messages.find(({ text }) => text.includes(requestId))!;
+      const run = runs.find(({ id }) => id === runId)!;
+      yield* kit.createRun(thread, "queued", { ...run, status: "queued", queueHeld: true });
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("user");
     }),
   ),
 );

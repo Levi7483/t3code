@@ -5513,9 +5513,9 @@ it.effect.each([true, false])(
     ),
 );
 
-it.effect(
-  "in a supervised run, the coordinator's message settles a question for the coordinator",
-  () =>
+it.effect.each([true, false])(
+  "only a reply overtakes a question for the coordinator, supervised=%s",
+  (supervised) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall();
@@ -5525,7 +5525,7 @@ it.effect(
           const team = yield* startTeam(t3);
           const runs = yield* InitiativeRunStore.InitiativeRunStore;
           const runId = InitiativeRunId.make("run");
-          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised: true });
+          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised });
           const questions = yield* lookForQuestions(() =>
             Effect.succeed({ questions: [{ ...FORMAT_QUESTION, forCoordinator: true }] }),
           );
@@ -5537,7 +5537,19 @@ it.effect(
           yield* questions.react(threadId);
           expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
           yield* t3.finish(next, "Noted.");
-          yield* t3.send(threadId, "It is open", "agent");
+          if (!supervised) {
+            yield* t3.orchestrator.dispatch({
+              type: "runtime-request.ask-user",
+              commandId: CommandId.make("pass-on"),
+              threadId,
+              requestId,
+            });
+            yield* questions.react(threadId);
+            expect(yield* requestStatuses(t3, threadId), "the user still sees it").toEqual([
+              [requestId, "pending"],
+            ]);
+          }
+          yield* t3.send(threadId, "It is open", supervised ? "agent" : "user");
           yield* t3.turnOf(threadId, 3);
           yield* questions.react(threadId);
           expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);

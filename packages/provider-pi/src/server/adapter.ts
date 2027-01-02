@@ -2152,6 +2152,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           turn?.turnInput.threadId ?? state?.providerThread.appThreadId ?? input.threadId;
         const providerThreadId = state?.providerThread.id ?? null;
         const providerTurnId = turn?.providerTurn.id ?? null;
+        const askUser =
+          method === "select" && turn !== null
+            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
+            : undefined;
+        const questions =
+          method === "confirm"
+            ? []
+            : [askUser?.question ?? piQuestion(nativeRequestId, method, title, event)];
         const runtimeRequest: OrchestrationV2RuntimeRequest = {
           id: requestId,
           nodeId,
@@ -2163,9 +2171,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           createdAt,
           resolvedAt: null,
           // One that expires by itself has no time for a coordinator.
-          ...(method === "confirm" || expiresAt !== null
-            ? {}
-            : askedOf([{ header: "", question: title }])),
+          ...(method === "confirm" || expiresAt !== null ? {} : askedOf(questions)),
         };
         const node: OrchestrationV2ExecutionNode = {
           id: nodeId,
@@ -2200,10 +2206,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           completedAt: null,
           updatedAt: createdAt,
         };
-        const askUser =
-          method === "select" && turn !== null
-            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
-            : undefined;
         const turnItem: OrchestrationV2TurnItem =
           method === "confirm"
             ? {
@@ -2217,7 +2219,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ...itemBase,
                 type: "user_input_request",
                 requestId,
-                questions: [askUser?.question ?? piQuestion(nativeRequestId, method, title, event)],
+                questions,
               };
         const pending: PendingPiPrompt = {
           nativeRequestId,

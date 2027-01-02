@@ -350,6 +350,8 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  /** The coordinator has it. Show it in the thread's own chat only. */
+  readonly asksCoordinator?: true;
 }
 
 export function questionAnswerModel(
@@ -369,6 +371,12 @@ export interface PendingThreadRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
 }
+
+/** What a thread asks the user, for lists outside its own chat. */
+export const requestsForUser = (requests: PendingThreadRequests): PendingThreadRequests => ({
+  ...requests,
+  userInputs: requests.userInputs.filter(({ asksCoordinator }) => asksCoordinator !== true),
+});
 
 export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(
   questions: ReadonlyArray<
@@ -580,6 +588,7 @@ export function derivePendingThreadRequests(
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }
           : {}),
+        ...(request.askedOf === "coordinator" ? { asksCoordinator: true as const } : {}),
       });
       continue;
     }

@@ -28,6 +28,7 @@ import {
   createChildThreadApprovalsAtom,
   type PendingThreadRequests,
   derivePendingThreadRequests,
+  requestsForUser,
   approvalTextParts,
   declinePendingApprovals,
   sendApprovalFeedback,
@@ -329,6 +330,18 @@ describe("pending v2 questions", () => {
         ],
       },
     ]);
+  });
+
+  it("marks a question for the coordinator, and leaves it out of what the user is asked", () => {
+    const requests = derivePendingThreadRequests({
+      ...projection,
+      runtimeRequests: projection.runtimeRequests.map((request) => ({
+        ...request,
+        askedOf: "coordinator" as const,
+      })),
+    });
+    expect(requests.userInputs).toMatchObject([{ requestId, asksCoordinator: true }]);
+    expect(requestsForUser(requests).userInputs).toEqual([]);
   });
 });
 

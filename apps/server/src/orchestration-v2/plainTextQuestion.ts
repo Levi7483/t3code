@@ -9,6 +9,7 @@ import {
   idleCompactionOf,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
@@ -84,8 +85,8 @@ export const isOvertaken = (
   runs: Runs,
   messages: Messages,
   role: Role,
-  /** Then another agent's message counts too, whoever answers the thread's other questions. */
-  asksCoordinator = false,
+  /** Whoever gets a question that the coordinator had first hasn't always seen later turns. */
+  askedOf?: OrchestrationV2RuntimeRequest["askedOf"],
 ) =>
   asking === null ||
   asking.status === "rolled_back" ||
@@ -95,11 +96,11 @@ export const isOvertaken = (
       // It can still be removed, and nothing would find the question again.
       run.status !== "queued" &&
       !neverStarted(run) &&
-      (role === "worker" ||
+      ((role === "worker" && askedOf === undefined) ||
         messages.some(
           (message) =>
             message.runId === run.id &&
-            someoneWrote(message, run, asksCoordinator ? "worker" : role),
+            someoneWrote(message, run, askedOf === "coordinator" ? "worker" : role),
         )),
   );
 
