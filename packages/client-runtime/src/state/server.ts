@@ -1850,6 +1850,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeLastSeenSubscribe,
       idleTtlMs: 0,
     }),
+    initiativeWorkerStagesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-worker-stages:live",
+      tag: WS_METHODS.initiativeWorkerStagesSubscribe,
+      idleTtlMs: 0,
+    }),
     initiativeRunLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-run:live",
       tag: WS_METHODS.initiativeRunSubscribe,

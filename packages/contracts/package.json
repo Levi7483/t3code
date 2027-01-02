@@ -46,6 +46,7 @@
     "./initiativePlan": "./src/initiativePlan.ts",
     "./initiativeRun": "./src/initiativeRun.ts",
     "./initiativeTask": "./src/initiativeTask.ts",
+    "./initiativeWorkerStage": "./src/initiativeWorkerStage.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",
     "./keybindings": "./src/keybindings.ts",

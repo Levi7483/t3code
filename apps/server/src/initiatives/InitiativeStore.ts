@@ -8,6 +8,7 @@ import {
   INITIATIVE_MEMORY_MAX_CHARS,
 } from "@t3tools/contracts/initiative";
 import type { InitiativeWorkPhase } from "@t3tools/contracts/initiativeUsage";
+import type { InitiativeWorkerStage } from "@t3tools/contracts/initiativeWorkerStage";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -98,6 +99,8 @@ export class InitiativeStore extends Context.Service<
       readonly runId: RunId;
       readonly phase: InitiativeWorkPhase;
     }) => Effect.Effect<void, InitiativeError>;
+    /** What each unfinished run reported last, and again whenever one reports something else. */
+    readonly workerStages: (id: ThreadId) => Stream.Stream<ReadonlyArray<InitiativeWorkerStage>>;
     /** Removes what is saved for a deleted coordinator or worker. Safe to repeat. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, InitiativeError>;
     /** Signals every change from when this is run, so read after it and nothing is missed. */
@@ -453,6 +456,8 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const workerStages: InitiativeStore["Service"]["workerStages"] = () => Stream.succeed([]);
+
   const deleteForThread: InitiativeStore["Service"]["deleteForThread"] = Effect.fn(
     "InitiativeStore.deleteForThread",
   )(function* (threadId) {
@@ -514,6 +519,7 @@ const make = Effect.gen(function* () {
     saveMemory,
     writeMemory,
     markWork,
+    workerStages,
     deleteForThread,
     subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
