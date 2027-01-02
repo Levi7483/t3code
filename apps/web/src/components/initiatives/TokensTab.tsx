@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeUsage,
@@ -7,19 +6,18 @@ import type {
 } from "@t3tools/contracts/initiativeUsage";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
-import { Link } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { type ReactNode, useId, useState } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
-import { buildThreadRouteParams } from "~/threadRoutes";
 import { RelativeTime } from "../RelativeTime";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { RefreshIcon } from "../ui/refresh-icon";
+import { IncompleteUsage, UsageThreadLink } from "./IncompleteUsage";
 import { NotLoaded, PanelMessage, UpdatesStopped } from "./PanelMessage";
 import { ShowMoreButton } from "./ShowMoreButton";
 
@@ -111,6 +109,9 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
         <>
           <Total usage={query.data} query={query} />
           <UpdatesStopped query={query} />
+          {query.data.incomplete ? (
+            <IncompleteUsage incomplete={query.data.incomplete} threadRef={threadRef} />
+          ) : null}
           <Breakdown usage={query.data} threadRef={threadRef} />
         </>
       )}
@@ -265,17 +266,7 @@ function Breakdown({
       ) : deleted ? (
         <T>Deleted worker</T>
       ) : (
-        <InlineButton
-          render={
-            <Link
-              to="/$environmentId/$threadId"
-              params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-              dir={textDirection(title)}
-            />
-          }
-        >
-          {title}
-        </InlineButton>
+        <UsageThreadLink environmentId={environmentId} threadId={threadId} title={title} />
       ),
     notes: [
       ...tasks

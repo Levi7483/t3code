@@ -63,6 +63,55 @@ export const InitiativeUsageThread = Schema.Struct({
 });
 export type InitiativeUsageThread = typeof InitiativeUsageThread.Type;
 
+/** How many ended turns lack something. One turn can lack several things, but is in `turns` once. */
+export const InitiativeUsageGaps = Schema.Struct({
+  turns: NonNegativeInt,
+  /** As in `notCounted`. */
+  silentTurns: NonNegativeInt,
+  partialTurns: NonNegativeInt,
+  unclearHelperTurns: NonNegativeInt,
+  /** With tokens in `unpricedTokens`. Zero when no price list could be loaded. */
+  unpricedTurns: NonNegativeInt,
+  /** In the `unattributed` kind, also when their tokens are missing. */
+  unattributedTurns: NonNegativeInt,
+});
+export type InitiativeUsageGaps = typeof InitiativeUsageGaps.Type;
+
+/** What ran a turn. The model is the requested one when the provider named none. */
+export const InitiativeUsageSource = Schema.Struct({
+  providerInstanceId: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+});
+export type InitiativeUsageSource = typeof InitiativeUsageSource.Type;
+
+const gapThread = {
+  threadId: ThreadId,
+  title: Schema.String,
+  deleted: Schema.Boolean,
+  sources: Schema.Array(InitiativeUsageSource),
+  gaps: InitiativeUsageGaps,
+};
+
+/** Where the numbers are incomplete. Every list starts with the most silent and partial turns. */
+export const InitiativeUsageIncomplete = Schema.Struct({
+  total: InitiativeUsageGaps,
+  /** A turn that lacks prices for several models is in the row of each. */
+  sources: Schema.Array(
+    Schema.Struct({ ...InitiativeUsageSource.fields, gaps: InitiativeUsageGaps }),
+  ),
+  /** Each worker, or the coordinator, with its helpers and side chats. */
+  threads: Schema.Array(
+    Schema.Struct({
+      ...gapThread,
+      /** The helpers and side chats in which the turns ran, and how many more there are. */
+      helpers: Schema.Array(Schema.Struct(gapThread)),
+      otherHelpers: NonNegativeInt,
+    }),
+  ),
+  otherThreads: NonNegativeInt,
+});
+export type InitiativeUsageIncomplete = typeof InitiativeUsageIncomplete.Type;
+
 export const InitiativeUsage = Schema.Struct({
   splitUnattributed: Schema.optionalKey(Schema.Boolean),
   supportsTime: Schema.optionalKey(Schema.Boolean),
@@ -85,6 +134,8 @@ export const InitiativeUsage = Schema.Struct({
     /** Turns whose helpers may have used more than `helperTokens` says. Their totals are right. */
     unclearHelperTurns: NonNegativeInt,
   }),
+  /** Only with `splitUnattributed`, and without `time`. */
+  incomplete: Schema.optionalKey(InitiativeUsageIncomplete),
   /** Null when no price list could be loaded. */
   pricesFrom: Schema.NullOr(IsoDateTime),
 });

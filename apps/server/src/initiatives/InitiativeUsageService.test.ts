@@ -477,6 +477,136 @@ it.effect("what a provider leaves out is said, and never guessed or priced", () 
   ),
 );
 
+it.effect("says what ran each incomplete turn, in which conversation, and counts it once", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId, thread: lead } = yield* kit.createInitiative("release");
+      const worker = yield* kit.worker("builder", initiativeId);
+      const reviewer = yield* kit.createThread("reviewer", projectId, worker.id, {
+        lineage: {
+          rootThreadId: initiativeId,
+          parentThreadId: worker.id,
+          relationshipToParent: "subagent" as const,
+          role: "review" as const,
+        },
+      });
+      yield* kit.turn(lead, yield* kit.run(lead), { turnTokenUsage: own(100, 0, 1) });
+      expect((yield* kit.read(initiativeId)).incomplete).toMatchObject({
+        total: { turns: 0 },
+        sources: [],
+        threads: [],
+      });
+
+      // This account differs from the one the run selected.
+      yield* kit.sql`
+        INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id, thread_id, provider, status, updated_at, payload_json)
+        VALUES (${`provider:${worker.id}`}, ${worker.id}, 'codex', 'idle', '',
+          ${JSON.stringify({ providerInstanceId: "codex_work" })})
+      `;
+      const first = yield* kit.run(worker);
+      yield* kit.turn(worker, first, { status: "interrupted", model: undefined });
+      yield* kit.turn(worker, first, {
+        turnTokenUsage: { ...own(10, 0, 1), usageStatus: "partial" },
+        model: "unlisted",
+      });
+      yield* kit.turn(worker, first, { turnTokenUsage: { ...own(5, 0, 0), localCommand: true } });
+      yield* kit.turn(worker, first, { status: "running", completedAt: null });
+      const counts = (inputTokens: number) => ({
+        inputTokens,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 1,
+      });
+      yield* kit.turn(reviewer, yield* kit.run(reviewer), {
+        turnTokenUsage: {
+          ...own(20, 0, 2),
+          usageByModel: [
+            { model: "gpt-test", ...counts(5) },
+            { model: "unlisted", ...counts(5) },
+            { model: "nameless", ...counts(10) },
+          ],
+        },
+      });
+      yield* kit.turn(lead, yield* kit.run(lead, 2), {
+        turnTokenUsage: {
+          ...own(1, 0, 1),
+          hasSubagents: true,
+          otherUsage: { inputTokens: 80, outputTokens: 3 },
+        },
+      });
+
+      const gaps = (turns: number, change = {}) => ({
+        turns,
+        silentTurns: 0,
+        partialTurns: 0,
+        unclearHelperTurns: 0,
+        unpricedTurns: 0,
+        unattributedTurns: 0,
+        ...change,
+      });
+      const usage = yield* kit.read(initiativeId);
+      const { instanceId, model } = worker.modelSelection;
+      const { incomplete } = usage;
+      expect(incomplete?.total).toEqual(
+        gaps(4, {
+          silentTurns: 1,
+          partialTurns: 1,
+          unclearHelperTurns: 1,
+          unpricedTurns: 3,
+          unattributedTurns: 2,
+        }),
+      );
+      expect(usage.notCounted).toEqual({
+        runningTurns: 1,
+        silentTurns: 1,
+        partialTurns: 1,
+        unclearHelperTurns: 1,
+      });
+      const source = (providerInstanceId: string, name: string | null) => ({
+        providerInstanceId,
+        model: name,
+      });
+      const partial = { partialTurns: 1, unpricedTurns: 1, unattributedTurns: 1 };
+      const silent = { silentTurns: 1, unattributedTurns: 1 };
+      expect(incomplete?.sources).toHaveLength(6);
+      expect(incomplete?.sources).toEqual(
+        expect.arrayContaining([
+          { ...source("codex_work", model), gaps: gaps(1, silent) },
+          { ...source("codex_work", "unlisted"), gaps: gaps(1, partial) },
+          { ...source(instanceId, "unlisted"), gaps: gaps(1, { unpricedTurns: 1 }) },
+          { ...source(instanceId, "nameless"), gaps: gaps(1, { unpricedTurns: 1 }) },
+          { ...source(instanceId, "gpt-test"), gaps: gaps(1, { unclearHelperTurns: 1 }) },
+          { ...source(instanceId, null), gaps: gaps(1, { unpricedTurns: 1 }) },
+        ]),
+      );
+      expect(incomplete?.threads).toMatchObject([
+        {
+          threadId: worker.id,
+          gaps: gaps(3, {
+            silentTurns: 1,
+            partialTurns: 1,
+            unpricedTurns: 2,
+            unattributedTurns: 2,
+          }),
+          helpers: [
+            {
+              threadId: reviewer.id,
+              title: "reviewer",
+              gaps: gaps(1, { unpricedTurns: 1 }),
+              sources: [source(instanceId, "unlisted"), source(instanceId, "nameless")],
+            },
+          ],
+          otherHelpers: 0,
+        },
+        { threadId: initiativeId, gaps: gaps(1, { unpricedTurns: 1, unclearHelperTurns: 1 }) },
+      ]);
+      expect((yield* kit.read(initiativeId, true)).incomplete).toBeUndefined();
+      expect((yield* kit.read(initiativeId, false, false)).incomplete).toBeUndefined();
+    }),
+  ),
+);
+
 it.effect("counts overlapping waits once and omits restart gaps and incomplete turns", () =>
   withUsage((kit) =>
     Effect.gen(function* () {

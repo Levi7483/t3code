@@ -2,7 +2,11 @@ import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { InitiativeError } from "@t3tools/contracts/initiative";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import type { InitiativeUsage, InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
+import type {
+  InitiativeUsage,
+  InitiativeUsageAmount,
+  InitiativeUsageGaps,
+} from "@t3tools/contracts/initiativeUsage";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -48,10 +52,52 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
     "builder",
     "Build a landing page for the spring collection and check every link on mobile",
   );
+  const reviewer = worker("reviewer", "Review the landing page");
   const chat = amount(10_000, 400_000, 2_000, 0.5);
   const building = amount(200_000, 3_000_000, 40_000, 4.25);
   const old = amount(0, 0, 1_000, 0, { unsplitInputTokens: 90_000, unpricedTokens: 91_000 });
+  const gaps = (turns: number, change: Partial<InitiativeUsageGaps> = {}) => ({
+    turns,
+    silentTurns: 0,
+    partialTurns: 0,
+    unclearHelperTurns: 0,
+    unpricedTurns: 0,
+    unattributedTurns: 0,
+    ...change,
+  });
+  const lacking = gaps(3, { silentTurns: 2, unclearHelperTurns: 1, unattributedTurns: 2 });
+  const silent = gaps(2, { silentTurns: 2, unattributedTurns: 2 });
+  const unclear = gaps(1, { unclearHelperTurns: 1 });
+  const codex = { providerInstanceId: "codex", model: "gpt-6.3-astra" };
+  const unnamed = { providerInstanceId: null, model: null };
   const usage: InitiativeUsage = {
+    incomplete: {
+      total: lacking,
+      sources: [
+        { ...codex, gaps: silent },
+        { ...unnamed, gaps: unclear },
+      ],
+      threads: [
+        {
+          threadId: builder.id,
+          title: builder.title,
+          deleted: false,
+          sources: [codex, unnamed],
+          gaps: lacking,
+          helpers: [
+            {
+              threadId: reviewer.id,
+              title: reviewer.title,
+              deleted: false,
+              sources: [codex],
+              gaps: silent,
+            },
+          ],
+          otherHelpers: 1,
+        },
+      ],
+      otherThreads: 0,
+    },
     total: amount(210_000, 3_400_000, 43_000, 4.75, {
       unsplitInputTokens: 90_000,
       unpricedTokens: 91_000,
@@ -112,7 +158,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
       .map((thread) => ({ ...thread, total: measured, helperTokens: 0 })),
     models: [{ model: "claude-opus-5-6", total: measured }],
   };
-  using server = serveInitiative(initiative, [coordinator, builder], {
+  using server = serveInitiative(initiative, [coordinator, builder, reviewer], {
     usage: (index) =>
       index === 1
         ? Effect.fail(
@@ -129,6 +175,12 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
                 : {
                     ...usage,
                     supportsTime: true,
+                    incomplete: {
+                      total: gaps(0),
+                      sources: [],
+                      threads: [],
+                      otherThreads: 0,
+                    },
                     notCounted: {
                       runningTurns: 0,
                       silentTurns: 0,
@@ -192,6 +244,31 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
   await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
   await expect.element(helpersMissing).toBeVisible();
+
+  const incomplete = page.getByRole("button", { name: "Incomplete data in 3 turns" });
+  await expect.element(incomplete).toHaveAttribute("aria-expanded", "false");
+  await incomplete.click();
+  const headers = page
+    .getByRole("table", { name: "By provider and model" })
+    .getByRole("columnheader")
+    .elements()
+    .map(({ textContent }) => textContent);
+  expect(headers).toEqual(["Turns", "No count", "No kind of work", "Helpers unclear"]);
+  expect(cells("By provider and model", /^Codex · gpt-6.3-astra/)).toEqual(["2", "2", "2", "0"]);
+  expect(cells("By provider and model", /^Provider not reported · Model not reported/)).toEqual([
+    "1",
+    "0",
+    "0",
+    "1",
+  ]);
+  expect(cells("By provider and model", /^Total/)).toEqual(["3", "2", "2", "1"]);
+  expect(cells("By worker and conversation", /^Build a landing/)).toEqual(["3", "2", "2", "1"]);
+  const sources = page.getByRole("table", { name: "By worker and conversation" });
+  await expect.element(sources.getByText("1 more conversation")).toBeVisible();
+  await expect
+    .element(sources.getByRole("link", { name: reviewer.title }))
+    .toHaveAttribute("href", `/${ENVIRONMENT_ID}/${reviewer.id}`);
+
   const time = page.getByRole("button", { name: "Time", exact: true });
   await expect.element(time).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(1);
@@ -202,6 +279,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect.element(page.getByText("4.74M tokens")).toBeVisible();
   await expect.element(page.getByText(/^No price is known for these tokens/)).toBeVisible();
+  await expect.element(page.getByText(/^Incomplete data/)).not.toBeInTheDocument();
   await expect.element(page.getByText(/^about /)).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(3);
   await expect.element(helpersMissing).not.toBeInTheDocument();
