@@ -48,6 +48,7 @@ export const INITIATIVE_TASK_FAILURE_TITLES = {
   sendBack: msg("Could not send back"),
   limit: msg("Could not save the limit"),
   continue: msg("Could not continue the queue"),
+  lift: msg("Could not lift the coordinator's hold or limit"),
   seen: msg("Could not mark the board as seen"),
 };
 

@@ -117,6 +117,8 @@ import {
   InitiativeRunReportToolkit,
   InitiativeRunToolkit,
 } from "./toolkits/initiativeRuns/tools.ts";
+import * as InitiativeQueueHandlers from "./toolkits/initiativeQueue/handlers.ts";
+import { InitiativeQueueToolkit } from "./toolkits/initiativeQueue/tools.ts";
 import * as InitiativeTaskHandlers from "./toolkits/initiativeTasks/handlers.ts";
 import {
   InitiativePlannedTaskToolkit,
@@ -1899,6 +1901,14 @@ export const layerInitiativeTaskToolkit = Layer.unwrap(
   ),
 );
 
+const layerInitiativeQueueToolkit = Layer.unwrap(
+  Effect.map(InitiativeStore.InitiativeStore, ({ planApproval }) =>
+    planApproval
+      ? servedToolkitRegistration(InitiativeQueueToolkit, InitiativeQueueHandlers.layer)
+      : Layer.empty,
+  ),
+);
+
 const layerInitiativeRunToolkit = Layer.unwrap(
   Effect.map(InitiativeRuns.InitiativeRuns, (enabled) =>
     enabled
@@ -2004,6 +2014,7 @@ export const layerTools = Layer.mergeAll(
   layerHomeWidgetToolkit,
   layerInitiativeToolkit,
   layerInitiativeTaskToolkit,
+  layerInitiativeQueueToolkit,
   layerInitiativeRunToolkit,
   layerInitiativeLinearToolkit,
   layerPreviewControlsRegistration,

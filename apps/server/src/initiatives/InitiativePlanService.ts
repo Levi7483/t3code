@@ -5,6 +5,7 @@ import {
   INITIATIVE_GOAL_REASON_MAX_CHARS,
   INITIATIVE_SEND_BACK_NOTE_MAX_CHARS,
   INITIATIVE_WAIT_REASON_MAX_CHARS,
+  INITIATIVE_WORKER_LIMIT_DEFAULT,
   INITIATIVE_WORKER_LIMIT_MAX,
   type InitiativePlanApproveInput,
   type InitiativePlanApproveResult,
@@ -37,6 +38,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+import { liftStop, recordUserAction } from "./queueControls.ts";
 import { readDueEnd } from "./runEnd.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
 import { checkContext, goalFingerprint, heldByRework } from "./runApproval.ts";
@@ -703,6 +705,10 @@ const make = Effect.gen(function* () {
           return yield* refuse("invalid", "Choose a whole number from 0 to 10.");
         }
         const now = yield* nowIso;
+        const [before] = yield* sql<{ readonly limit: number }>`
+          SELECT worker_limit AS "limit" FROM initiative_queues
+          WHERE coordinator_thread_id = ${initiativeId}
+        `;
         yield* sql`
           INSERT INTO initiative_queues ${sql.insert({
             coordinator_thread_id: initiativeId,
@@ -713,6 +719,10 @@ const make = Effect.gen(function* () {
           ON CONFLICT (coordinator_thread_id)
           DO UPDATE SET worker_limit = excluded.worker_limit, updated_at = excluded.updated_at
         `;
+        // The same number again can be a late copy, which must not lift a hold that came after it.
+        if (limit !== (before?.limit ?? INITIATIVE_WORKER_LIMIT_DEFAULT)) {
+          yield* recordUserAction(sql, { initiativeId, action: "set-limit", workerLimit: limit });
+        }
       }),
     );
   });
@@ -730,22 +740,8 @@ const make = Effect.gen(function* () {
         `;
         if (!planApproval || queue === undefined) return false;
         if (queue.stoppedAt !== stoppedAt) return true;
-        const now = yield* nowIso;
-        yield* sql`
-          UPDATE initiative_queues SET ${sql.update({
-            stopped_reason: null,
-            stopped_at: null,
-            stop_notice: null,
-            updated_at: now,
-          })}
-          WHERE coordinator_thread_id = ${initiativeId}
-        `;
-        // What workers did before this never counts again, also when one fails only later.
-        yield* sql`
-          UPDATE initiative_worker_starts
-          SET first_turn = 'ended', first_turn_at = COALESCE(first_turn_at, ${now})
-          WHERE coordinator_thread_id = ${initiativeId}
-        `;
+        yield* liftStop(sql, initiativeId);
+        yield* recordUserAction(sql, { initiativeId, action: "continue" });
         return false;
       }),
     );

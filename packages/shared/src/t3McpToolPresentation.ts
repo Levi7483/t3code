@@ -459,6 +459,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Propose", "Proposing", "Proposed", "initiative tasks"],
     "thread-update",
   ),
+  initiative_queue_read: tool(
+    ["Read", "Reading", "Read", "the initiative's queue"],
+    "environment-read",
+  ),
+  initiative_queue_control: tool(
+    ["Change", "Changing", "Changed", "the initiative's queue"],
+    "thread-update",
+  ),
   initiative_run_record: tool(["Save", "Saving", "Saved", "a decision"], "thread-update"),
   initiative_run_report: tool(
     ["Report on", "Reporting on", "Reported on", "the autonomous run"],

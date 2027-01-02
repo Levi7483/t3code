@@ -12,6 +12,7 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { HtmlToolkit } from "./toolkits/html/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
+import { InitiativeQueueToolkit } from "./toolkits/initiativeQueue/tools.ts";
 import { InitiativeTaskToolkit } from "./toolkits/initiativeTasks/tools.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
@@ -46,6 +47,7 @@ export const claudeReadOnlyTools = [
   InitiativeToolkit.tools.initiative_phase,
   InitiativeTaskToolkit.tools.initiative_task_list,
   InitiativeTaskToolkit.tools.initiative_task_read,
+  InitiativeQueueToolkit.tools.initiative_queue_read,
 ] as const;
 
 // Never auto-approve publishing output, running HTML scripts or starting the device hub.
@@ -71,6 +73,7 @@ export const codexReadOnlyTools = [
   InitiativeToolkit.tools.initiative_phase,
   InitiativeTaskToolkit.tools.initiative_task_list,
   InitiativeTaskToolkit.tools.initiative_task_read,
+  InitiativeQueueToolkit.tools.initiative_queue_read,
   IssuesToolkit.tools.list_issues,
   IssuesToolkit.tools.read_issue,
   IssuesToolkit.tools.list_thread_issues,

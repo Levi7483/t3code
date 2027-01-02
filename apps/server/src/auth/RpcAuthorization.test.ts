@@ -116,6 +116,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativeRunHeldPullRequest,
       WS_METHODS.initiativeRunSubscribe,
       WS_METHODS.initiativeUsageRead,
+      WS_METHODS.initiativeQueueHistory,
       WS_METHODS.initiativeRunSubscribeInterview,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
@@ -128,6 +129,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanSendBack,
       WS_METHODS.initiativePlanSetWorkerLimit,
       WS_METHODS.initiativePlanContinue,
+      WS_METHODS.initiativeQueueLift,
       WS_METHODS.initiativeLastSeenMark,
       WS_METHODS.initiativeRunAnswer,
       WS_METHODS.initiativeRunKeepAll,

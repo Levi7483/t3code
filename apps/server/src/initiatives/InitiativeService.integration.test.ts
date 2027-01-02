@@ -112,6 +112,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
+import * as InitiativeQueueControl from "./InitiativeQueueControl.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
@@ -8154,13 +8155,19 @@ const startQueueWith = Effect.fn("startQueue")(function* (
     resolve: (input) =>
       Effect.tap(stackBase.resolve(input), () => Queue.offer(resolved, input.taskId)),
   });
-  const queue = yield* Effect.gen(function* () {
+  const { queue, controls } = yield* Effect.gen(function* () {
     const context = yield* Layer.build(
-      InitiativeQueueService.layer.pipe(Layer.provide(Layer.merge(scheduler, watchedStackBase))),
+      InitiativeQueueControl.layer.pipe(
+        Layer.provideMerge(InitiativeQueueService.layer),
+        Layer.provide(Layer.merge(scheduler, watchedStackBase)),
+      ),
     );
     const service = Context.get(context, InitiativeQueueService.InitiativeQueueService);
     yield* service.start({ readPullRequestState: () => Effect.succeed(null), readPullRequest });
-    return service;
+    return {
+      queue: service,
+      controls: Context.get(context, InitiativeQueueControl.InitiativeQueueControl),
+    };
   }).pipe(withoutPause);
   const look = withoutPause(yield* sweep);
   // However little it has heard, it looks at everything after 10 minutes.
@@ -8173,6 +8180,7 @@ const startQueueWith = Effect.fn("startQueue")(function* (
   return {
     service: queue,
     subscribeList: queue.subscribeList,
+    controls,
     look,
     pass,
     /** A pass that looks for the base of so many tasks, and another that uses what was found. */
@@ -8190,7 +8198,7 @@ const startQueue = startQueueWith();
 /** What the user does with one initiative's plan, and sees of it. */
 const usePlan = Effect.fn("usePlan")(function* (
   t3: Server,
-  { subscribeList }: Effect.Success<typeof startQueue>,
+  { subscribeList, controls }: Effect.Success<typeof startQueue>,
   initiativeId: ThreadId,
 ) {
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
@@ -8226,6 +8234,15 @@ const usePlan = Effect.fn("usePlan")(function* (
     turnFor: (id: string) => Effect.flatMap(workerOf(id), (worker) => t3.turnOf(worker, 1)),
     setLimit: (limit: number) => plans.setWorkerLimit({ initiativeId, limit }),
     continueQueue: (stoppedAt: string) => plans.continueQueue({ initiativeId, stoppedAt }),
+    /** What the coordinator does to the queue. The action names the request. */
+    control: (action: "hold" | "resume" | "continue", stoppedAt?: string) =>
+      controls.control({
+        initiativeId,
+        action,
+        reason: "The disk is almost full",
+        requestId: `${action}:${stoppedAt}`,
+        ...(stoppedAt === undefined ? {} : { stoppedAt }),
+      }),
     approve: Effect.fn("approve")(function* (
       ...proposed: ReadonlyArray<
         string | (Omit<Parameters<typeof plans.propose>[0]["tasks"][number], "id"> & { id: string })
@@ -8300,6 +8317,92 @@ it.effect("approved tasks start by themselves in their own worktrees, up to the 
         expect(plan.planOf(list, "D").waiting).toEqual({ kind: "slot" });
         const prompts = (yield* t3.workers(id)).map(({ prompt }) => prompt);
         expect(prompts.toSorted()).toEqual(["Add --json", "C", briefOf(first)]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("nothing starts while the coordinator holds the queue, also after a restart", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("A");
+        yield* queue.pass;
+        const running = yield* plan.turnFor("A");
+        expect(yield* plan.control("hold")).toMatchObject({ applied: true, running: 1 });
+        yield* plan.approve("B");
+        yield* queue.pass;
+        const list = yield* plan.until(({ queue }) => queue!.running === 1);
+        expect(plan.planOf(list, "B").waiting).toEqual({ kind: "held" });
+        yield* t3.finish(running, "Done.");
+        return id;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* queue.pass;
+        const list = yield* plan.until(({ queue }) => queue!.running === 0);
+        expect(plan.planOf(list, "B").waiting).toEqual({ kind: "held" });
+        expect(yield* t3.workers(id)).toHaveLength(1);
+        expect(yield* plan.control("resume")).toMatchObject({ applied: true });
+        yield* queue.pass;
+        yield* plan.turnFor("B");
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("the coordinator continues after two real failures once, and then only the user", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        const fail = Effect.fn("fail")(function* (...names: ReadonlyArray<string>) {
+          for (const name of names) {
+            const worker = yield* plan.turnFor(name);
+            yield* hitUsageLimit(worker, "provider_error");
+            yield* t3.recorded(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === worker.turn.threadId &&
+                event.payload.status === "failed",
+            );
+            yield* t3.effects.drain();
+          }
+          yield* queue.pass;
+          return yield* plan.stopped;
+        });
+        yield* plan.setLimit(2);
+        yield* plan.approve("A", "B", "C", "D", "E");
+        yield* queue.pass;
+        const { at: first } = yield* fail("A", "B");
+        expect(yield* t3.workers(id)).toHaveLength(2);
+        expect(yield* plan.control("continue", first)).toMatchObject({ applied: true });
+        yield* queue.pass;
+        const { at: second, list } = yield* fail("C", "D");
+        expect(yield* plan.control("continue", second)).toMatchObject({
+          applied: false,
+          message: expect.stringContaining("Only the user can now."),
+        });
+        yield* queue.pass;
+        expect(plan.planOf(list, "E").waiting).toEqual({ kind: "queue-stopped" });
+        expect(yield* t3.workers(id)).toHaveLength(4);
+        yield* plan.continueQueue(second);
+        yield* queue.pass;
+        yield* plan.turnFor("E");
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -9373,7 +9476,7 @@ it.effect("a failed worker leaves the others alone, and a second one stops the q
             event.type === "message.updated" &&
             event.threadId === id &&
             event.payload.text ===
-              `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn ("A" and "B"). The user can start the queue again with Continue. Find out why they failed and tell the user what to fix. Don't start workers for the queued tasks yourself.`,
+              `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn ("A" and "B"). Find out why they failed. Once you have fixed the cause, you may continue the queue with initiative_queue_control, which says if only the user can. Otherwise tell the user what to fix; they can select Continue. Don't start workers for the queued tasks yourself.`,
         );
         const told = yield* notices(t3, id);
         expect(told).toEqual([resumedAt]);

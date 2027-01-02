@@ -1553,6 +1553,20 @@ it.effect("the coordinator's list says of each page what the board says of the w
           })),
         );
         expect(last.tasks.find(({ id }) => id === "B")!.plan).not.toHaveProperty("mayBeOutOfDate");
+        // The coordinator's own lower limit leaves no worker free.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO initiative_queue_actions ${sql.insert({
+          coordinator_thread_id: initiativeId,
+          request_id: "1",
+          actor: "coordinator",
+          action: "set-limit",
+          worker_limit: 1,
+          reason: "Disk is low",
+          created_at: "1970-01-01T00:00:00.000Z",
+        })}`;
+        expect(yield* lead.call("initiative_task_list", {})).toMatchObject({
+          workers: { limit: 1, running: 1, free: 0 },
+        });
       }),
     1,
   ),

@@ -68,6 +68,10 @@ A worktree and its dependencies need disk space, so T3 Code starts a worker only
 
 A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling, archiving or deleting that worker is not enough, because its work may be incomplete. Closing its Linear issue is not enough either: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
+The coordinator can slow its own queue down, for example while you're low on disk space or usage. It can hold new tasks, until a time or until it resumes, and run fewer workers at once than your limit. Workers that run already go on. The **Tasks** tab shows the hold or limit with the coordinator's reason, and your own limit stays as you set it. Select **Lift** to end both. Changing **Workers at once**, resuming the initiative and continuing a stopped queue also end them. **Queue history** lists what the coordinator did or tried, and your changes since.
+
+The coordinator can't undo what you set: a pause, a Stop, an archive or your limit. It can continue the queue by itself only after two workers in a row failed, and only once. After that, only you can until you select **Continue** yourself.
+
 #### Blocked tasks
 
 An approved task is **Blocked** when a free worker alone wouldn't start it. It says what it waits for and what ends that. **Automatic** means that it starts without you. **Needs you** means that you have to do something first. If the other task is blocked too, it also names the task where the chain starts, which is the one to look at. Select a name to open that task.
@@ -95,7 +99,7 @@ A task also counts as done once its worker is settled, which includes having all
 The board shows the same tasks in columns: **To do**, **Queued**, **Blocked**, **Working**, **Needs you**, **In review** and **Done**. **Blocked** shows only while it has a task. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
 
 - Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside **To do**, **Queued** or **Blocked** to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
-- **Queued** holds approved tasks that wait only for a free worker. **Blocked** holds approved tasks that something else holds back, such as another task, a usage limit or a full disk, and tasks that changed since you approved them. See [Blocked tasks](#blocked-tasks).
+- **Queued** holds approved tasks that wait only for a free worker. **Blocked** holds approved tasks that something else holds back, such as another task, the coordinator's hold, a usage limit or a full disk, and tasks that changed since you approved them. See [Blocked tasks](#blocked-tasks).
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
 - **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. No other question can be answered next to it until you close it or select **Answer** on another card. Back closes it.
 - **In review** holds only work with an open pull request that still waits for a review or checks. Other stopped work is listed above the columns with the reason: it's ready to merge, it has no open pull request, or its pull request can't be read. Select a title to open the task.
@@ -233,7 +237,7 @@ What you do yourself in T3 Code, such as commenting on the **Issues** screen, is
 
 ## Pause, archive or delete
 
-- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. You can still approve tasks. After **Resume**, queued tasks start again, but stopped workers stay stopped until you or the coordinator write to them. A linked Linear project keeps refreshing.
+- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. You can still approve tasks. After **Resume**, queued tasks start again, also those the coordinator held, but stopped workers stay stopped until you or the coordinator write to them. A linked Linear project keeps refreshing.
 - **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. Queued tasks then wait until you select **Continue**. A linked Linear project isn't refreshed while the initiative is archived.
 - **Delete** permanently removes the chat, workers, tasks, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 

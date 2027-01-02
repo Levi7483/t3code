@@ -44,6 +44,7 @@ import { PlanApproval } from "./PlanApproval";
 import { PlanQueue } from "./PlanQueue";
 import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
+import { CoordinatorQueueControls } from "./CoordinatorQueueControls";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 import { useMovesBy } from "./useMovesBy";
 import { type PlanVersion, useForgetDecided, usePlanActions } from "./usePlanActions";
@@ -304,8 +305,15 @@ function LoadedTasks({
             </RetryLine>
           ) : null}
           {queue === null || page.kind === "new" || pageRow !== undefined ? null : (
-            <div data-plan-part="limit">
+            <div data-plan-part="limit" className="flex flex-col gap-2">
               <WorkerLimit threadRef={threadRef} queue={queue} canChange={canChange} />
+              {queue.coordinator === undefined ? null : (
+                <CoordinatorQueueControls
+                  threadRef={threadRef}
+                  controls={queue.coordinator}
+                  canChange={canChange}
+                />
+              )}
             </div>
           )}
         </LandedClickGuard>
