@@ -1527,34 +1527,47 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
   ),
 );
 
-it.effect(
-  "the independent check can't make a one-way door of a decision that others can undo",
-  () =>
-    withRuns((kit) =>
-      Effect.gen(function* () {
-        const { runs } = kit;
-        const { single, reviewer, runId: id } = yield* withTeam(kit);
-        const { decision } = yield* runs.record({ ...complete, threadId: single, source: "agent" });
-        const label = { source: "agent", threadId: reviewer, undoable: false } as const;
-        const said = { consequence: CONSEQUENCE, confidence: "high" } as const;
-        const refused = yield* refusal(runs.record({ ...label, ...said, id: decision.decisionId }));
-        expect(refused).toMatchObject({ reason: "invalid" });
-        expect(refused.message).toContain("finding of its own");
-        expect(yield* runs.decisions(id)).toEqual([decision]);
+it.effect("the independent check changes no decision that others could weaken again", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { single, reviewer, runId: id } = yield* withTeam(kit);
+      const { decision } = yield* runs.record({ ...complete, threadId: single, source: "agent" });
+      const label = { source: "agent", threadId: reviewer, undoable: false } as const;
+      const said = { consequence: CONSEQUENCE, confidence: "high" } as const;
+      const { decision: oneWay } = yield* runs.record({
+        ...complete,
+        ...label,
+        ...said,
+        threadId: single,
+        question: "Drop the old column?",
+      });
+      const saved = yield* runs.decisions(id);
+      for (const { decisionId } of [decision, oneWay]) {
+        for (const change of [
+          { ...label, ...said },
+          { ...label, choice: "Luxon", ...said },
+        ]) {
+          const refused = yield* refusal(runs.record({ ...change, id: decisionId }));
+          expect(refused).toMatchObject({ reason: "invalid" });
+          expect(refused.message).toContain("finding of its own");
+        }
+      }
+      expect(yield* runs.decisions(id)).toEqual(saved);
 
-        // Another agent can't touch a finding of its own.
-        const { decision: found } = yield* runs.record({
-          ...complete,
-          ...label,
-          ...said,
-          question: "Can the date library be replaced later?",
-        });
-        const weaken = { threadId: single, source: "agent", undoable: true } as const;
-        const weakened = yield* refusal(runs.record({ ...weaken, id: found.decisionId }));
-        expect(weakened.reason).toBe("invalid");
-        expect((yield* runs.decisions(id)).filter(isAnswerRequired)).toEqual([found]);
-      }),
-    ),
+      // Another agent can't touch a finding of its own.
+      const { decision: found } = yield* runs.record({
+        ...complete,
+        ...label,
+        ...said,
+        question: "Can the date library be replaced later?",
+      });
+      const weaken = { threadId: single, source: "agent", undoable: true } as const;
+      const weakened = yield* refusal(runs.record({ ...weaken, id: found.decisionId }));
+      expect(weakened.reason).toBe("invalid");
+      expect((yield* runs.decisions(id)).filter(isAnswerRequired)).toEqual([oneWay, found]);
+    }),
+  ),
 );
 
 it.effect("a permission that the user allowed stays as they saw it", () =>

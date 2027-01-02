@@ -1613,6 +1613,38 @@ it.effect("Keep after all doesn't end a run with an allowed action that nobody w
   ),
 );
 
+it.effect.each(["an action that wasn't allowed yet", "a check that still runs"] as const)(
+  "Keep after all doesn't end a run with %s",
+  (left) =>
+    withInterview((kit) =>
+      Effect.gen(function* () {
+        const { service, runs } = kit;
+        const run = yield* kit.start({ a: {} });
+        const changed = yield* run.decide("a", "Color?");
+        yield* run.end;
+        yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Blue" });
+        yield* run.finish;
+        if (left === "a check that still runs") {
+          yield* runs.move({
+            runId: run.runId,
+            from: ["rework"],
+            to: "rework",
+            values: { reviewState: "running" },
+          });
+        } else {
+          yield* run.decide("a", "Install the skill here", permission("Skill", "link.sh"));
+          yield* run.review;
+        }
+        yield* service.keepAfterAll({ ...run.ref, decisionId: changed, round: 1 });
+        yield* run.settle;
+        expect(yield* run.state).toBe("rework");
+        yield* run.review;
+        yield* run.finish;
+        expect(yield* run.state).toBe("finished");
+      }),
+    ),
+);
+
 it.effect("no interview is finished while a worker or its helper isn't done", () =>
   withInterview((kit) =>
     Effect.gen(function* () {

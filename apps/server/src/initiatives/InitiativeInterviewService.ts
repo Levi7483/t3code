@@ -48,6 +48,7 @@ import {
   finishBlocker,
   interviewFingerprint,
   keepAllChoices,
+  hasNewPermission,
   isBlocking,
   isReviewed,
   lowestFirst,
@@ -208,10 +209,6 @@ const answersSummary = (changed: number, allowed: number) =>
     ...(allowed === 0 ? [] : [`allowed ${counted(allowed, "action")}`]),
   ].join(" and ")} of the autonomous run`;
 
-/** Whether it is an action that the user allowed. Finishing tells the coordinator of it. */
-const isAllowed = (decision: InitiativeRunStore.StoredDecision) =>
-  decision.answer === "keep" && isPermission(decision);
-
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const runs = yield* InitiativeRunStore.InitiativeRunStore;
@@ -352,6 +349,8 @@ const make = Effect.gen(function* () {
         SELECT round FROM initiative_runs WHERE run_id = ${runId}
       `.pipe(NodeSqliteClient.readOnly);
       if (run === undefined) return;
+      const isAllowed = (decision: InitiativeRunStore.StoredDecision) =>
+        decision.answer === "keep" && isPermission(decision);
       const toTell = Map.groupBy(
         (yield* runs.decisions(runId)).filter(
           (decision) =>
@@ -493,15 +492,15 @@ const make = Effect.gen(function* () {
       : {};
   });
 
-  /** Whether nothing is left to decide, to rework or to tell, nor held for any of it. */
+  /** Whether nothing is left to decide, allow, tell or rework, nor held for any of it. */
   const isOver = Effect.fnUntraced(function* (run: StoredRun, round: number) {
     const facts = yield* readInterviewFacts(sql, runs, run);
     return (
       !facts.pullRequests.some(({ state }) => state === "held") &&
-      !facts.decisions.some(
-        (decision) =>
-          isBlocking(decision, round) || (isAllowed(decision) && decision.round === round),
-      )
+      !facts.decisions.some((decision) => isBlocking(decision, round)) &&
+      !hasNewPermission(facts.decisions, round) &&
+      // What it still finds needs an open interview.
+      run.reviewState !== "running"
     );
   });
 
