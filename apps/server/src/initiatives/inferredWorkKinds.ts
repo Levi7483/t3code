@@ -139,10 +139,12 @@ export function inferWorkKinds(
     const { text, threadId, changedFiles } = run;
     const stage = stageOf(threadId);
     const isFirst = run.ordinal === 1;
-    // "Code review screen" is a thing to build. Reading work doesn't change files.
-    const isTopic =
-      isFirst && changedFiles && stage !== "testing" && BUILD_ORDER.test(text.slice(0, 200));
-    if (stage !== undefined && !isTopic) return stage;
+    if (stage !== undefined) {
+      // "Code review screen" can be a review, or a screen to build.
+      const isUnclear =
+        isFirst && changedFiles && stage !== "testing" && BUILD_ORDER.test(text.slice(0, 200));
+      return isUnclear ? undefined : stage;
+    }
     if (RESEARCH.test(text) && changedFiles !== true) return "research";
     if (isFirst && (/^fix\b/iu.test(titleOf(threadId)) || /\breproduce\b/iu.test(text)))
       return "fixing";
@@ -219,12 +221,17 @@ export function inferWorkKinds(
 
   for (const entries of threads.values()) {
     let before: InitiativeWorkPhase | undefined;
+    let wasInterrupted = false;
     for (const run of entries) {
       const recorded = known.get(run.runId);
-      const kind = recorded === undefined ? kindOf(run, before) : (recorded ?? undefined);
+      // A command that ends after an interruption may belong to either.
+      const isUnclear: boolean = wasInterrupted && run.source === "continuation";
+      let kind: InitiativeWorkPhase | undefined = recorded ?? undefined;
+      if (recorded === undefined && !isUnclear) kind = kindOf(run, before);
       if (recorded === undefined && kind !== undefined) found.set(run.runId, kind);
       // An interruption such as a cleanup doesn't change what the thread is working on.
-      if (kind !== "other") before = kind;
+      wasInterrupted = kind === "other" || (isUnclear && recorded === undefined);
+      if (!wasInterrupted) before = kind;
     }
   }
   return found;

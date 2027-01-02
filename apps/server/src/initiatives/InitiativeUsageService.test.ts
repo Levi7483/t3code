@@ -929,6 +929,16 @@ it("infers no kind that the turn itself doesn't support", () => {
     ),
   ).toBe("planning");
 
+  // Its title and its order disagree.
   const screen = turn("Code review screen", 1, "Implement the code review screen.");
-  expect(inferWorkKinds([screen], threads, new Map()).get(screen.runId)).toBe("implementation");
+  expect(inferWorkKinds([screen], threads, new Map()).get(screen.runId)).toBeUndefined();
+
+  const ended = turn("Landing page", 3, "Background command", { source: "continuation" });
+  const afterCleanup = inferWorkKinds(
+    [turn("Landing page", 1, "Add it."), turn("Landing page", 2, "Please delete it."), ended],
+    threads,
+    new Map([[RunId.make("Landing page:2"), "other"]]),
+  );
+  expect(afterCleanup.get(RunId.make("Landing page:1"))).toBe("implementation");
+  expect(afterCleanup.get(ended.runId)).toBeUndefined();
 });
