@@ -300,7 +300,7 @@ function ChangedAnswer({
 }) {
   const gt = useGT();
   const { question, choice, answerText } = decision;
-  const isOneWay = isOneWayDoor(decision);
+  const isOneWay = isOneWayDoor(decision) && !isOpenQuestion(decision);
   return (
     <li className="flex flex-col gap-2 rounded-md border border-border p-3">
       <div className="flex items-start gap-2">

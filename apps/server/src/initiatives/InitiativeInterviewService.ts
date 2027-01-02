@@ -14,6 +14,7 @@ import {
   isAnswerable,
   isFinishing,
   isOneWayDoor,
+  isOpenQuestion,
   isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -698,12 +699,7 @@ const make = Effect.gen(function* () {
         if (decision.round !== run.round || decision.reworkState === "waiting") {
           return yield* refuse("wrong-status", "You already finished the interview with this one.");
         }
-        if (
-          input.answer === "keep" &&
-          decision.kind === "fundamental" &&
-          decision.choice === null &&
-          decision.reworkState !== "ready"
-        ) {
+        if (input.answer === "keep" && isOpenQuestion(decision)) {
           return yield* refuse("invalid", "Nothing was chosen here. Say what you want.");
         }
         if (input.round !== decision.round) {

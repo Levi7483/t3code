@@ -18,14 +18,20 @@ import {
   InitiativeRunUserMerged,
   INITIATIVE_RUN_DECISIONS_MAX,
   INITIATIVE_RUN_GROUP_MAX_CHARS,
+  INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS,
+  INITIATIVE_RUN_OPTION_DETAILS,
   INITIATIVE_RUN_OPTION_MAX_CHARS,
   INITIATIVE_RUN_OPTIONS_MAX,
   INITIATIVE_RUN_QUESTION_MAX_CHARS,
   INITIATIVE_RUN_TEXT_MAX_CHARS,
+  hasOptionDetails,
   isPermission,
+  findOption,
   NO_PERMISSION_GROUP,
   splitConsequence,
+  splitEvidence,
   withConsequence,
+  withDetails,
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -35,6 +41,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -51,9 +58,13 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import {
+  choiceProblems,
   decisionId,
   decisionsMeant,
+  detailProblems,
   missingFields,
+  optionProblems,
+  sizeProblems,
   reviewCovers,
   sameTasks,
 } from "./runInterview.ts";
@@ -267,7 +278,11 @@ interface RecordInput {
   readonly options?: ReadonlyArray<InitiativeRunOption> | undefined;
   readonly choice?: string | undefined;
   readonly reason?: string | undefined;
+  /** What the question is about. It is saved as the start of the evidence, like `gaps`. */
+  readonly context?: string | undefined;
   readonly evidence?: string | undefined;
+  /** What isn't known or wasn't checked. Blank when there is nothing any more. */
+  readonly gaps?: string | undefined;
   readonly confidence?: InitiativeRunConfidence | undefined;
   readonly undoable?: boolean | undefined;
   /** What can't be undone later. It is saved as the start of the reason. */
@@ -520,12 +535,6 @@ const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInpu
   });
   const fitGiven = (name: string, text: string | undefined, max: number) =>
     text === undefined ? Effect.undefined : fit(name, text, max);
-  if (source === "agent" && (input.options?.length ?? 0) > INITIATIVE_RUN_OPTIONS_MAX) {
-    return yield* refuse(
-      "invalid",
-      `The options can be at most ${INITIATIVE_RUN_OPTIONS_MAX}. Leave out the least likely.`,
-    );
-  }
   const max = INITIATIVE_RUN_TEXT_MAX_CHARS;
   return {
     question: yield* fitGiven(
@@ -535,7 +544,9 @@ const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInpu
     ),
     choice: yield* fitGiven("choice", unlessBlank(input.choice), max),
     reason: yield* fitGiven("reason", unlessBlank(input.reason), max),
+    context: yield* fitGiven("context", unlessBlank(input.context), max),
     evidence: yield* fitGiven("evidence", input.evidence, max),
+    gaps: yield* fitGiven("gaps", input.gaps?.trim(), max),
     consequence: yield* fitGiven("consequence", unlessBlank(input.consequence), max),
     group: yield* fitGiven("group", input.group?.trim(), INITIATIVE_RUN_GROUP_MAX_CHARS),
     options:
@@ -543,15 +554,31 @@ const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInpu
         ? undefined
         : yield* Effect.forEach(
             input.options.slice(0, INITIATIVE_RUN_OPTIONS_MAX),
-            ({ label, description }) =>
-              Effect.all({
-                label: fit("option's label", label, INITIATIVE_RUN_OPTION_MAX_CHARS),
-                description: fit(
+            Effect.fnUntraced(function* (option) {
+              const { label, description, recommended, change, verdict } = option;
+              const details: Partial<
+                Record<(typeof INITIATIVE_RUN_OPTION_DETAILS)[number], string>
+              > = {};
+              for (const field of INITIATIVE_RUN_OPTION_DETAILS) {
+                const text = option[field];
+                if (text === undefined) continue;
+                // `detailProblems` tells an agent of all that are too long at once.
+                details[field] =
+                  source === "agent"
+                    ? text
+                    : yield* fit(field, text, INITIATIVE_RUN_OPTION_DETAIL_MAX_CHARS);
+              }
+              return {
+                label: yield* fit("option's label", label, INITIATIVE_RUN_OPTION_MAX_CHARS),
+                description: yield* fit(
                   "option's description",
                   description,
                   INITIATIVE_RUN_OPTION_MAX_CHARS,
                 ),
-              }),
+                ...given({ recommended, change, verdict }),
+                ...details,
+              };
+            }),
           ),
   };
 });
@@ -1104,7 +1131,6 @@ const make = Effect.gen(function* () {
                 ...input,
                 question: undefined,
                 header: undefined,
-                options: undefined,
                 kind: leavesCaught ? "left-for-you" : undefined,
                 important: undefined,
               }
@@ -1152,7 +1178,14 @@ const make = Effect.gen(function* () {
               );
             }
           }
-          const { consequence, group, ...texts } = yield* checkTexts(saying);
+          const {
+            consequence,
+            group,
+            context,
+            gaps,
+            options: passedOptions,
+            ...texts
+          } = yield* checkTexts(saying);
           const isPermitted =
             asksPermission || (wasPermission && saying.kind === undefined && !corrects);
           const decides =
@@ -1188,6 +1221,20 @@ const make = Effect.gen(function* () {
               "consequence says what can't be undone, but undoable is true. Pass undoable false, or leave out consequence.",
             );
           }
+          const had = splitEvidence(existing?.evidence ?? null);
+          const says = splitEvidence(texts.evidence ?? null);
+          const savedContext = context ?? says.context ?? had.context;
+          const options =
+            passedOptions === undefined || !answersCaught
+              ? passedOptions
+              : existing.options.map((asked) => {
+                  const found = findOption(passedOptions, asked.label);
+                  const isItsOwn =
+                    found !== undefined && findOption(existing.options, found.label) === asked;
+                  const same = isItsOwn ? found : undefined;
+                  const { label, description } = asked;
+                  return same === undefined ? asked : { ...same, label, description };
+                });
           // The user still has to look at this rework, with the pull requests it holds.
           const isReworked = byAgent && existing != null && existing.reworkState !== null;
           // An agent can't keep a choice it wasn't sure about among the small ones.
@@ -1195,6 +1242,17 @@ const make = Effect.gen(function* () {
             byAgent && kind === "decision" && (input.confidence ?? existing?.confidence) === "low";
           const passed = given({
             ...texts,
+            options,
+            evidence:
+              context === undefined && gaps === undefined && texts.evidence === undefined
+                ? undefined
+                : withDetails(
+                    {
+                      context: savedContext,
+                      gaps: gaps === undefined ? (says.gaps ?? had.gaps) : gaps || null,
+                    },
+                    texts.evidence === undefined ? had.evidence : says.evidence,
+                  ),
             // Only agents say what can't be undone. T3's own rows keep their reason as it is.
             reason:
               !byAgent || (kind === "left-for-you" && consequence === undefined)
@@ -1231,16 +1289,42 @@ const make = Effect.gen(function* () {
               : missingFields(byAgent ? (isPermitted ? "permission" : kind) : "left-for-you", {
                   ...existing,
                   ...passed,
+                  context: savedContext,
                   reason: texts.reason ?? existing?.reason,
                 });
           if (byAgent && kind === "decision" && undoable === false && saidConsequence === null) {
             missing.push("consequence");
           }
-          if (missing.length > 0 || id === null || question === undefined) {
-            return yield* refuse("invalid", `Missing: ${missing.join(", ")}.`);
+          const choosesAmong =
+            options ?? (existing?.options.some(hasOptionDetails) ? existing.options : []);
+          const problems = [
+            ...(missing.length === 0 ? [] : [`Missing: ${missing.join(", ")}.`]),
+            ...(!byAgent || !passedOptions?.length
+              ? []
+              : answersCaught
+                ? detailProblems(passedOptions)
+                : optionProblems(passedOptions)),
+            ...(!byAgent ||
+            answersCaught ||
+            kind !== "decision" ||
+            choosesAmong.length === 0 ||
+            (passedOptions === undefined && texts.choice === undefined)
+              ? []
+              : choiceProblems(choosesAmong, texts.choice ?? existing?.choice)),
+            // A rework replaced the choice, so what is built now is another one.
+            ...(!byAgent || isReworked || passedOptions === undefined
+              ? []
+              : sizeProblems(
+                  options ?? [],
+                  texts.choice ?? existing?.choice,
+                  answersCaught ? existing.options : [],
+                )),
+          ];
+          if (problems.length > 0 || id === null || question === undefined) {
+            return yield* refuse("invalid", problems.join(" "));
           }
           if (byAgent && existing?.source === "reviewer" && !isReviewer) {
-            const had = splitConsequence(existing.reason).consequence;
+            const lost = splitConsequence(existing.reason).consequence;
             const weakens =
               (undoable === true && existing.undoable !== true) ||
               kind !== existing.kind ||
@@ -1248,8 +1332,9 @@ const make = Effect.gen(function* () {
               question !== existing.question ||
               (passed.choice ?? existing.choice) !== existing.choice ||
               passed.taskIds !== undefined ||
-              (had !== null &&
-                splitConsequence(passed.reason ?? existing.reason).consequence !== had);
+              (options !== undefined && !Equal.equals(options, existing.options)) ||
+              (lost !== null &&
+                splitConsequence(passed.reason ?? existing.reason).consequence !== lost);
             if (weakens) {
               return yield* refuse(
                 "invalid",

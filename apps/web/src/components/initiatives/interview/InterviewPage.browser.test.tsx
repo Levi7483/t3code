@@ -1,5 +1,9 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { type InitiativeRunDecision, InitiativeRunError } from "@t3tools/contracts/initiativeRun";
+import {
+  type InitiativeRunDecision,
+  InitiativeRunError,
+  type InitiativeRunOption,
+} from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -943,56 +947,275 @@ it("gives an answer back when the server never replies", async () => {
   await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
 });
 
-it("shows the options, and lets a change pick one of them", async () => {
-  const question = "Which page comes first?";
-  await using opened = await openInterview("interview-options", {
+const judged = (label: string, more: Partial<InitiativeRunOption> = {}): InitiativeRunOption => ({
+  label,
+  description: `${label} for all pages`,
+  change: "small",
+  verdict: "maybe",
+  rationale: `${label} would do.`,
+  pros: `${label} pro`,
+  cons: `${label} con`,
+  risks: `${label} risk`,
+  assumptions: `${label} assumption`,
+  ...more,
+});
+/** Built on one option, while the agent advises another. */
+const THREE = {
+  choice: "Astro",
+  options: [
+    judged("Astro", { change: "none", verdict: "implement" }),
+    judged("Hugo", { change: "large", recommended: true }),
+    judged("Jekyll", { change: "medium", verdict: "avoid" }),
+  ],
+};
+const radio = (question: string, name: string) => card(question).getByRole("radio", { name });
+const details = (question: string) => card(question).getByRole("group", { name: /^Details of/ });
+
+it("says what a question is about, what wasn't checked, and why it needs the user", async () => {
+  const install = "Install the skill on this machine";
+  await using _ = await openInterview("interview-context", {
     decisions: [
-      decision(question, [11], {
-        choice: "Home",
-        options: [
-          { label: "Home (Recommended)", description: "What most visitors open" },
-          { label: "Pricing", description: "Where visitors decide" },
-          { label: "Blog", description: "" },
-        ],
+      decision(HOSTING, [], {
+        undoable: false,
+        reason: "Can't be undone later: The old address is lost.\n\nIt is cheaper.",
+        evidence:
+          "What this is about: The shop moves house.\n\nNot known or not checked: The winter load\n\nI compared the prices.",
       }),
+      decision(COLORS, []),
+      permission(install, { evidence: "What this is about: The skill was fixed." }),
     ],
-    pullRequests: [heldPullRequest(11)],
   });
-  await expect.element(card(question).getByText("Where visitors decide")).toBeVisible();
-  await expect.element(card(question).getByText("What most visitors open")).not.toBeInTheDocument();
-  await button(question, "Change").click();
-  const radio = (name: string) => card(question).getByRole("radio", { name });
-  const ownWords = card(question).getByRole("textbox", { name: "Or in your own words" });
-  expect(card(question).getByRole("radio").elements()).toHaveLength(3);
-  await expect.element(button(question, "Save answer")).toBeDisabled();
-  await radio("Pricing").click();
-  await expect.element(button(question, "Save answer")).toBeEnabled();
-  await ownWords.fill("Pricing, but shorter");
-  await expect.element(radio("Pricing")).not.toBeChecked();
-  await expect.element(radio("Or in your own words")).toBeChecked();
-  await radio("Blog").click();
-  // A stray click on an option loses nothing.
-  await expect.element(ownWords).toHaveValue("Pricing, but shorter");
-  await button(question, "Save answer").click();
-  await expect.element(card(question).getByText("Saved")).toBeVisible();
-  expect(opened.server.calls).toMatchObject([
-    // With what the page showed as the agent's choice.
-    { input: { answer: "change", text: "Blog", choice: "Home" } },
-  ]);
-  await button(question, "Change").click();
-  await expect.element(radio("Blog")).toBeChecked();
+  await expect.element(card(HOSTING)).toBeVisible();
+  const text = card(HOSTING).element().textContent;
+  const parts = [
+    "This can't be undone later, or only at high cost, so it needs your answer.",
+    "What this is about",
+    "The shop moves house.",
+    "The old address is lost.",
+    "The agent chose",
+    "It is cheaper.",
+    "Based on",
+    "I compared the prices.",
+    "Not known or not checked",
+    "The winter load",
+  ];
+  const places = parts.map((part) => text.indexOf(part));
+  expect(places).not.toContain(-1);
+  expect(places).toEqual(places.toSorted((left, right) => left - right));
+  // Each opening is only said once, as a heading.
+  expect(text).not.toMatch(/What this is about:|Not known or not checked:/);
+
+  await expect
+    .element(card(COLORS).getByText("It needs no answer, and you can still change it later."))
+    .toBeVisible();
+  await expect.element(card(COLORS).getByText("What this is about")).not.toBeInTheDocument();
+  await expect.element(card(install).getByText("Permission request")).toBeVisible();
+  await expect.element(card(install).getByText(/wasn't allowed to do it/)).toBeVisible();
+  await expect.element(card(install).getByText("The skill was fixed.")).toBeVisible();
 });
 
-it("calls none of the options the other ones when it can't tell which was chosen", async () => {
-  await using _ = await openInterview("interview-unknown-choice", {
+it("shows every option side by side, and looking at one is no answer", async () => {
+  await using opened = await openInterview("interview-options", {
+    decisions: [decision(FRAMEWORK, [11], { ...THREE, undoable: false })],
+    pullRequests: [heldPullRequest(11)],
+  });
+  const row = (name: string) => card(FRAMEWORK).getByRole("radiogroup").getByText(name);
+  await expect.element(radio(FRAMEWORK, "Astro")).toBeVisible();
+  expect(card(FRAMEWORK).getByRole("radio").elements()).toHaveLength(4);
+  for (const name of ["Astro", "Hugo", "Jekyll", "In your own words"]) {
+    await expect.element(radio(FRAMEWORK, name)).not.toBeChecked();
+  }
+  for (const [name, told] of [
+    ["Astro", /^Current.*No change.*Verdict: implement.*Astro would do\. Astro for all pages$/],
+    ["Hugo", /^Recommended.*Large change.*Verdict: maybe.*Hugo would do\./],
+    ["Jekyll", /^Medium change.*Verdict: don't.*Jekyll would do\./],
+  ] as const) {
+    await expect.element(radio(FRAMEWORK, name)).toHaveAccessibleDescription(told);
+  }
+  // Until one is picked, these are of what is built.
+  const shows = async (name: string) => {
+    for (const part of ["pro", "con", "risk", "assumption"]) {
+      await expect.element(details(FRAMEWORK).getByText(`${name} ${part}`)).toBeVisible();
+    }
+    expect(details(FRAMEWORK).elements()).toHaveLength(1);
+  };
+  await shows("Astro");
+  await expect.element(button(FRAMEWORK, "Approve")).toBeEnabled();
+
+  const top = radio(FRAMEWORK, "Jekyll").element().getBoundingClientRect().top;
+  await row("Hugo would do.").click();
+  await expect.element(radio(FRAMEWORK, "Hugo")).toBeChecked();
+  await shows("Hugo");
+  expect(radio(FRAMEWORK, "Jekyll").element().getBoundingClientRect().top).toBeCloseTo(top, 0);
+  await expect.element(button(FRAMEWORK, "Approve")).not.toBeInTheDocument();
+  await expect.element(button(FRAMEWORK, "Save answer")).toBeEnabled();
+  await radio(FRAMEWORK, "In your own words").click();
+  await expect.element(details(FRAMEWORK)).not.toBeInTheDocument();
+  await expect.element(button(FRAMEWORK, "Save answer")).toBeDisabled();
+  const ownWords = card(FRAMEWORK).getByRole("textbox", { name: "In your own words" });
+  await ownWords.fill("Hugo, but later");
+  // Back on what is built, the button accepts just that. What was typed is still there.
+  await radio(FRAMEWORK, "Astro").click();
+  await shows("Astro");
+  await expect.element(button(FRAMEWORK, "Save answer")).not.toBeInTheDocument();
+  await radio(FRAMEWORK, "In your own words").click();
+  await expect.element(ownWords).toHaveValue("Hugo, but later");
+  await button(FRAMEWORK, "Cancel").click();
+  await expect.element(radio(FRAMEWORK, "In your own words")).not.toBeChecked();
+  expect(opened.server.calls).toEqual([]);
+
+  await radio(FRAMEWORK, "Astro").click();
+  await button(FRAMEWORK, "Approve").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  await expect.element(radio(FRAMEWORK, "Astro")).toBeChecked();
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "keep", choice: "Astro" } }]);
+});
+
+it("keeps a picked option between questions and over a reload, and a saved one until Finish", async () => {
+  await using opened = await openInterview("interview-options-return", {
+    decisions: [decision(FRAMEWORK, [], { ...THREE, ...ASKED }), decision(COLORS, [], ASKED)],
+  });
+  const { router } = opened.app;
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  await radio(FRAMEWORK, "Jekyll").click();
+  await navigation("Next").click();
+  await expect.element(card(COLORS)).toHaveFocus();
+  await navigation("Back").click();
+  await expect.element(radio(FRAMEWORK, "Jekyll")).toBeChecked();
+  await showOneAtATime(false);
+  expect(opened.server.calls).toEqual([]);
+  await button(FRAMEWORK, "Save answer").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(FRAMEWORK)).not.toBeInTheDocument();
+  router.history.back();
+  await expect.element(radio(FRAMEWORK, "Jekyll")).toBeChecked();
+  await expect.element(details(FRAMEWORK).getByText("Jekyll risk")).toBeVisible();
+  await radio(FRAMEWORK, "Hugo").click();
+  await radio(FRAMEWORK, "Jekyll").click();
+  // That is the saved answer, so nothing is left to save.
+  await expect.element(button(FRAMEWORK, "Save answer")).not.toBeInTheDocument();
+  await button(FRAMEWORK, "Clear answer").click();
+  await expect.element(radio(FRAMEWORK, "Jekyll")).not.toBeChecked();
+  await expect.element(button(FRAMEWORK, "Keep")).toHaveAttribute("aria-pressed", "false");
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", text: "Jekyll", choice: "Astro" } },
+    { input: { answer: null } },
+  ]);
+});
+
+it("accepts nothing in place of the option the user picked when the agent changed it", async () => {
+  await using opened = await openInterview("interview-options-outdated", {
+    decisions: [decision(FRAMEWORK, [], { ...THREE, undoable: false, version: "1" })],
+  });
+  await radio(FRAMEWORK, "Astro").click();
+  opened.server.setDecision(FRAMEWORK, { choice: "Hugo", version: "2" });
+  await expect.element(card(FRAMEWORK).getByText(/The agent changed this decision/)).toBeVisible();
+  await expect.element(radio(FRAMEWORK, "Hugo")).toHaveAccessibleDescription(/^Current/);
+  // Astro is no longer what approving would accept.
+  await expect.element(button(FRAMEWORK, "Approve")).not.toBeInTheDocument();
+  await expect.element(button(FRAMEWORK, "Save answer")).toBeDisabled();
+  await radio(FRAMEWORK, "Hugo").click();
+  await expect.element(button(FRAMEWORK, "Approve")).toBeDisabled();
+  await button(FRAMEWORK, "Use mine instead").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "keep", choice: "Hugo", version: "2" } },
+  ]);
+});
+
+it("offers the options of an older decision, with a choice that is none of them as the current one", async () => {
+  await using opened = await openInterview("interview-older-options", {
     decisions: [
       decision(HOSTING, [], {
         choice: "Our own server, for now",
-        options: [{ label: "Our own server", description: "" }],
+        options: [
+          { label: "Our own server (Recommended)", description: "In the basement" },
+          { label: "Rented", description: "" },
+        ],
       }),
     ],
   });
-  await expect.element(card(HOSTING).getByText("The options were")).toBeVisible();
+  await expect
+    .element(radio(HOSTING, "Our own server, for now"))
+    .toHaveAccessibleDescription(/^Current/);
+  await expect
+    .element(card(HOSTING).getByRole("radio", { name: "Our own server", exact: true }))
+    .toHaveAccessibleDescription("Recommended In the basement");
+  await expect.element(details(HOSTING)).not.toBeInTheDocument();
+  await radio(HOSTING, "Rented").click();
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "change", text: "Rented" } }]);
+
+  opened.server.setRun({ state: "closed" });
+  // Nothing can be picked any more, and all of it can still be read.
+  await expect.element(card(HOSTING).getByRole("radio")).not.toBeInTheDocument();
+  await expect.element(card(HOSTING).getByText("In the basement")).toBeVisible();
+});
+
+it("never takes one option for another that has the same label", async () => {
+  await using opened = await openInterview("interview-same-labels", {
+    decisions: [
+      decision(HOSTING, [], {
+        choice: "Rented",
+        undoable: false,
+        options: [
+          { label: "Rented", description: "One machine" },
+          { label: "Rented", description: "Two machines" },
+        ],
+      }),
+    ],
+  });
+  const radios = card(HOSTING).getByRole("radio");
+  await expect.element(radios.nth(0)).toHaveAccessibleDescription(/^Current/);
+  await radios.nth(2).click();
+  await expect.element(radios.nth(2)).toBeChecked();
+  expect(radios.elements().filter((each) => each.ariaChecked === "true")).toHaveLength(1);
+  await expect.element(button(HOSTING, "Approve")).not.toBeInTheDocument();
+  await button(HOSTING, "Save answer").click();
+  await confirmation().getByRole("button", { name: "Save answer" }).click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+  await expect.element(radios.nth(2)).toBeChecked();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", text: "Option 2: Rented. Two machines" } },
+  ]);
+});
+
+it("offers no approval of a choice that the agent never recorded", async () => {
+  await using opened = await openInterview("interview-no-choice", {
+    decisions: [decision(FRAMEWORK, [], { ...THREE, choice: null, undoable: null })],
+  });
+  await expect.element(radio(FRAMEWORK, "Hugo")).toHaveAccessibleDescription(/^Recommended/);
+  await expect.element(button(FRAMEWORK, "Approve")).not.toBeInTheDocument();
+  await radio(FRAMEWORK, "Hugo").click();
+  await button(FRAMEWORK, "Save answer").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  await finish().click();
+  await expect.element(dialog().getByText("Approve one-way door")).not.toBeInTheDocument();
+  await dialog()
+    .getByRole("button", { name: `Put back “${FRAMEWORK}”` })
+    .click();
+  await expect.element(dialog().getByText(/A question has no answer now/)).toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", text: "Hugo" } },
+    { input: { answer: null } },
+  ]);
+});
+
+it("doesn't turn an empty answer into an approval when the agent adds options", async () => {
+  await using opened = await openInterview("interview-options-added", {
+    decisions: [decision(HOSTING, [], { options: [], undoable: false, version: "1" })],
+  });
+  await button(HOSTING, "Change").click();
+  opened.server.setDecision(HOSTING, { ...THREE, choice: "Hugo", version: "2" });
+  await expect.element(radio(HOSTING, "In your own words")).toBeChecked();
+  await expect.element(button(HOSTING, "Use mine instead")).toBeDisabled();
+  await expect.element(button(HOSTING, "Approve")).not.toBeInTheDocument();
+  // Drafts outlive a test.
+  await button(HOSTING, "Cancel").click();
 });
 
 it("shows a second change while the interview is closed", async () => {
@@ -1589,7 +1812,11 @@ it("works with the keyboard alone, and keeps the focus on the page after finishi
 it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   await using _ = await openInterview(`interview-narrow-${count}`, {
     decisions: Array.from({ length: count }, (_, index) =>
-      decision(`Question ${index} ${"unbroken".repeat(12)}`, [11], ASKED),
+      decision(`Question ${index} ${"unbroken".repeat(12)}`, [11], {
+        ...ASKED,
+        // Every other one has options, which are as wide.
+        ...(index % 2 === 0 ? { options: [judged("unbroken".repeat(12))] } : {}),
+      }),
     ),
     pullRequests: count === 0 ? [] : [heldPullRequest(11)],
   });

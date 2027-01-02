@@ -211,6 +211,7 @@ function explanationMessage(
       ];
     }),
   ].join("\n");
+  const isInterview = answeredIn === "interview";
   const source = answeredIn === "interview" ? "the initiative's interview" : "the main thread";
   return [
     `Explain this question from ${source} to the user, so they can decide. Only advise: don't answer it for them, don't message any thread, and don't change files or run commands that change anything. ${
@@ -231,11 +232,20 @@ function explanationMessage(
     "",
     "### <letter>. <option>",
     "**Verdict: implement / maybe / don't.** One or two sentences: when this option is the best one and why.",
+    ...(isInterview
+      ? ["- **Change size:** none, small, medium or large, compared with what is built now."]
+      : []),
     "- **Pros:** ...",
     "- **Cons:** ...",
     "- **Risks:** what could go wrong, and whether it can be undone.",
     "- **Assumptions:** what has to be true for this verdict.",
     "",
+    ...(isInterview && labels.length > 0
+      ? [
+          "After the listed options, look for sensible alternatives that the agent didn't list. Check the code and what was already ruled out. Judge at most two, each in the same format under `### Another option: <name>`. If there is none, say in one sentence what you looked at. The recommendation can be one of these too.",
+          "",
+        ]
+      : []),
     ...(multiSelect
       ? [
           `The user can choose several options. Judge each one on its own. After the last one, write **Best combination:** and say which options go together and why.${minSelections === undefined ? "" : ` Whoever picks options must pick at least ${minSelections}.`}`,

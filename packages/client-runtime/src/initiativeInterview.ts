@@ -1,28 +1,160 @@
 import {
+  findOption,
+  hasOptionDetails,
   type InitiativeInterview,
   type InitiativeRunAnswer,
   type InitiativeRunDecision,
+  type InitiativeRunOption,
   type InitiativeRunPick,
   type InitiativeRunPullRequest,
   isAnswerable,
   isAnswerRequired,
   isFinishing,
   isOneWayDoor,
+  isOpenQuestion,
+  isSameOption,
+  optionName,
+  recommendedOptions,
+  splitEvidence,
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
 import type { QuestionPosition } from "./questionPosition.ts";
 
-export { isOneWayDoor };
+export { isOneWayDoor, isOpenQuestion };
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
+type Options = ReadonlyArray<InitiativeRunOption>;
 
 export const pullRequestKey = ({
   host,
   repository,
   number,
 }: InitiativeRunDecision["pullRequests"][number]) => `${host}/${repository}#${number}`;
+
+export interface DecisionOption extends InitiativeRunOption {
+  /** Its label as the user reads it, without a mark for the recommended one. */
+  readonly name: string;
+  /** What the user's answer says when they pick it. No other option has the same. */
+  readonly answer: string;
+  /** Whether it is what is built now, which is what keeping or approving the decision accepts. */
+  readonly isCurrent: boolean;
+  readonly isRecommended: boolean;
+}
+
+/** What is built now: the agent's choice, or its rework for what the user asked for instead. */
+const currentOf = (decision: InitiativeRunDecision) =>
+  isReworked(decision) ? decision.changedTo : decision.choice;
+
+const isReworked = ({ changedTo, reworkState }: InitiativeRunDecision) =>
+  changedTo !== null && (reworkState === "ready" || reworkState === "done");
+
+/**
+ * What the user's answer says of each option. A caught question can have the same label twice, or an
+ * empty one. Then all are numbered, so that none has the label of another.
+ */
+function answersOf(options: Options): ReadonlyArray<string> {
+  const labels = options.map(({ label }) => label.trim());
+  if (!labels.includes("") && new Set(labels).size === labels.length) return labels;
+  return options.map(({ label, description }, index) => {
+    const said = [label, description].map((text) => text.trim()).filter((text) => text !== "");
+    return [`Option ${index + 1}`, ...(said.length === 0 ? [] : [said.join(". ")])].join(": ");
+  });
+}
+
+/**
+ * What the user can choose from, in the agent's order. What is built now is always among them, and
+ * comes first when it is none of the agent's.
+ */
+export function decisionOptions(decision: InitiativeRunDecision): ReadonlyArray<DecisionOption> {
+  const { options, choice } = decision;
+  if (options.length === 0) return [];
+  const current = currentOf(decision);
+  const recommended = recommendedOptions(options);
+  const answers = answersOf(options);
+  const labeled = current === null ? undefined : findOption(options, current);
+  const answered = current === null ? undefined : options[answers.indexOf(current.trim())];
+  // The user's answer says which one was reworked. An agent goes by the label.
+  const built = isReworked(decision) ? (answered ?? labeled) : (labeled ?? answered);
+  // The sizes were said of the choice at that time. After another one they no longer hold.
+  const areSizesOld =
+    (current !== null && (choice === null || !isSameOption(current, choice))) ||
+    (built?.change != null && built.change !== "none");
+  const shown = options.map((option, index): DecisionOption => {
+    const { change, ...rest } = option;
+    const isCurrent = option === built;
+    return {
+      ...rest,
+      ...(isCurrent ? { change: "none" } : areSizesOld || change === undefined ? {} : { change }),
+      name: optionName(option.label),
+      answer: answers[index]!,
+      isCurrent,
+      isRecommended: recommended.includes(option),
+    };
+  });
+  return current === null || built !== undefined
+    ? shown
+    : [
+        {
+          label: current,
+          name: current,
+          answer: current.trim(),
+          description: "",
+          change: "none",
+          isCurrent: true,
+          isRecommended: false,
+        },
+        ...shown,
+      ];
+}
+
+/** Why the user should look at it. Null for what is only shown. */
+export function attentionOf(decision: InitiativeRunDecision) {
+  if (decision.awaitsPermission === true) return "permission";
+  if (!isAnswerable(decision)) return null;
+  if (isOneWayDoor(decision)) return decision.undoable === false ? "irreversible" : "unknown";
+  if (decision.reworkState === "ready") return "rework";
+  if (decision.kind === "fundamental") return "question";
+  return decision.confidence === "low" ? "unsure" : "optional";
+}
+
+/** What the card says of the options besides their descriptions. Empty for an older decision. */
+function judgedOptions(decision: InitiativeRunDecision): ReadonlyArray<string> {
+  if (!decision.options.some(hasOptionDetails)) return [];
+  return decisionOptions(decision).map((option) =>
+    [
+      `Option "${option.name}":`,
+      ...(option.isCurrent ? ["- This is what is built now."] : []),
+      ...(option.isRecommended ? ["- The agent recommends it."] : []),
+      ...(
+        [
+          ["Change size", option.change],
+          ["Verdict", option.verdict],
+          ["Why", option.rationale],
+          ["Pros", option.pros],
+          ["Cons", option.cons],
+          ["Risks", option.risks],
+          ["Assumptions", option.assumptions],
+        ] as const
+      ).flatMap(([label, value]) => (value ? [`- ${label}: ${value}`] : [])),
+    ].join("\n"),
+  );
+}
+
+/** What the card says of the decision itself. Empty for an older one, as its explanation exists. */
+function judgedDecision(decision: InitiativeRunDecision): ReadonlyArray<string> {
+  const { options, evidence, choice, confidence, undoable } = decision;
+  if (splitEvidence(evidence).context === null && !options.some(hasOptionDetails)) return [];
+  const current = currentOf(decision);
+  return [
+    ...(current === null || current === choice
+      ? []
+      : [`Built now instead, because the user asked for it: ${current}`]),
+    `How sure the agent was: ${confidence ?? "not recorded"}`,
+    `Can it be undone later: ${undoable === null ? "the agent didn't say, so it counts as no" : undoable ? "yes" : "no"}`,
+  ];
+}
 
 /** What a side chat needs to explain a decision. The user's own answer is left out of it. */
 export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
@@ -40,6 +172,8 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
     context: [
       "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
       ...facts,
+      ...judgedDecision(decision),
+      ...judgedOptions(decision),
     ].join("\n"),
     answeredIn: "interview",
   };
@@ -185,10 +319,6 @@ const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
 
 /** Whether it waits for the interview, still open. */
 export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !isClosed(pr);
-
-/** Whether there is nothing to keep: nothing was chosen, nor made from an earlier answer. */
-export const isOpenQuestion = ({ kind, choice, reworkState }: InitiativeRunDecision) =>
-  kind === "fundamental" && choice === null && reworkState !== "ready";
 
 /** Whether it is out as ready already. T3 holds back only its merge then. */
 export const isReadyAlready = (pr: InitiativeRunPullRequest) =>

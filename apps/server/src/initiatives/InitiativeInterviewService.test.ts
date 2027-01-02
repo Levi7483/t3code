@@ -18,7 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { type HeldPullRequestKit, withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
-import { follow, refusal } from "../../testkit/InitiativeRunHarness.ts";
+import { follow, judged, refusal } from "../../testkit/InitiativeRunHarness.ts";
 import { taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
 import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1034,6 +1034,41 @@ it.effect("E4 and E5: each action is allowed by itself, as the user saw it", () 
         reason: "changed",
       });
       expect(yield* answers).toEqual([null, null, "keep", null]);
+    }),
+  ),
+);
+
+it.effect("an Allow doesn't count once a detail of the options it showed has changed", () =>
+  withInterview(({ start, serve, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const options = [judged("link.sh", { change: "none" }), judged("copy.sh")];
+      const decisionId = yield* run.decide("a", "Install the skill here", {
+        ...permission("Skill", "link.sh"),
+        options: options.map((option, index) => ({ ...option, recommended: index === 0 })),
+      });
+      yield* run.end;
+      const { service: server } = yield* serve;
+      const allowing = Effect.map(run.interview, ({ decisions: [shown] }) => {
+        const { round, choice, answeredAt, version } = shown!;
+        return { ...run.ref, ...allow, decisionId, round, choice, answeredAt, version: version! };
+      });
+      const seen = yield* allowing;
+      const [first, second] = (yield* runs.decisions(run.runId))[0]!.options;
+      yield* decide(run.worker("a"), {
+        kind: "permission",
+        id: decisionId,
+        choice: undefined,
+        question: undefined,
+        options: [{ ...first!, risks: "It replaces yours." }, second!],
+      });
+      expect(yield* refusal(server.answer(seen))).toEqual({
+        reason: "changed",
+        message: "The agent changed this action. Look at it again.",
+      });
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBeNull();
+      yield* server.answer(yield* allowing);
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBe("keep");
     }),
   ),
 );
@@ -2558,6 +2593,38 @@ it.effect("an open question of the run needs what the user wants", () =>
       expect(yield* run.state).toBe("finished");
       expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
       expect(coordinator.told[0]!.text).toContain("Go by it from now on");
+    }),
+  ),
+);
+
+it.effect("a choice that was never recorded can't be approved", () =>
+  withInterview(({ start, service, runs }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const { decision } = yield* runs.record({
+        threadId: run.worker("a"),
+        source: "question",
+        question: "Which framework?",
+        request: {
+          requestId: "request-1",
+          questionId: "question-1",
+          runId: RunId.make("turn-1"),
+          plainText: false,
+        },
+        questionState: "answered",
+        options: ["Astro", "Hugo"].map((label) => ({ label, description: "" })),
+      });
+      yield* run.end;
+      const input = { ...run.ref, decisionId: decision.decisionId };
+      yield* service.answer({ ...input, answer: "change", text: "Hugo" });
+      expect(yield* refusal(service.answer({ ...input, answer: "keep" }))).toMatchObject({
+        reason: "invalid",
+      });
+      yield* service.answer({ ...input, answer: null });
+      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(1) });
+      yield* service.answer({ ...input, answer: "change", text: "Hugo" });
+      yield* run.finish;
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
     }),
   ),
 );

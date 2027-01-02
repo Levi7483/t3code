@@ -2,11 +2,14 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   InitiativeRunDecisionId,
   InitiativeRunId,
+  type InitiativeRunOption,
   isAnswerRequired,
   isPermission,
   NO_PERMISSION_GROUP,
   splitConsequence,
+  splitEvidence,
   withConsequence,
+  withDetails,
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { describe, expect, it } from "@effect/vitest";
@@ -679,6 +682,9 @@ describe("what Finish needs", () => {
     const checked = [decision("a"), left];
     const stored = "a1f22485cb34d978fec5be119d751e0c";
     expect(reviewCovers([held(1)], checked)).toBe(stored);
+    const answered = { ...decision("a"), evidence: "Ran it" };
+    const withOptions = { ...answered, options: [{ label: "Temporal", description: "Built in" }] };
+    expect(reviewCovers([held(1)], [withOptions])).toBe("a310fa7f2a579cb80b886f16c5d31067");
     const permission = {
       ...decision("c"),
       kind: "left-for-you" as const,
@@ -828,15 +834,45 @@ it("keeps what can't be undone as the first paragraph of the reason", () => {
   }
 });
 
+it("keeps what a decision is about and what wasn't checked as the first paragraphs of its evidence", () => {
+  const both = { context: " Visitors see\n\ndates. ", gaps: "Old browsers" };
+  const saved = withDetails(both, "Ran it.\n\nTwice.");
+  expect(saved).toBe(
+    "What this is about: Visitors see dates.\n\nNot known or not checked: Old browsers\n\nRan it.\n\nTwice.",
+  );
+  const split = { context: "Visitors see dates.", gaps: "Old browsers" };
+  expect(splitEvidence(saved)).toEqual({ ...split, evidence: "Ran it.\n\nTwice." });
+  // Others replace them, and none takes them away.
+  expect(withDetails({ context: null, gaps: "Size" }, saved)).toBe(
+    "Not known or not checked: Size\n\nRan it.\n\nTwice.",
+  );
+  expect(withDetails({ context: null, gaps: null }, saved)).toBe("Ran it.\n\nTwice.");
+  expect(splitEvidence("Not known or not checked: Size")).toEqual({
+    context: null,
+    gaps: "Size",
+    evidence: null,
+  });
+  for (const plain of [
+    null,
+    "",
+    "Ran it.",
+    "Ran it.\n\nWhat this is about: dates",
+    "What this is about: ",
+  ]) {
+    expect(splitEvidence(plain)).toEqual({ context: null, gaps: null, evidence: plain });
+    expect(withDetails({ context: null, gaps: null }, plain)).toBe(plain);
+  }
+});
+
 it("is another version once anything changed that the user goes by when they allow or approve", () => {
   const seen = {
     round: 1,
     kind: "left-for-you" as const,
     header: "Skills",
     question: "Install the skill",
+    options: [{ label: "./fleet link", description: "" }] as ReadonlyArray<InitiativeRunOption>,
     choice: "./fleet link",
     reason: "It is ready.",
-    options: [] as ReadonlyArray<{ label: string; description: string }>,
     evidence: "Tried on a copy." as string | null,
     confidence: "high" as "high" | "low",
     undoable: true as boolean | null,
@@ -854,11 +890,14 @@ it("is another version once anything changed that the user goes by when they all
     { confidence: "low" },
     { undoable: null },
     { changedTo: "Later" },
+    { evidence: "Not known or not checked: Who else uses it" },
+    { options: [] },
+    { options: [{ label: "./fleet link", description: "", risks: "It overwrites." }] },
   ];
   const versions = [seen, ...changes.map((change) => ({ ...seen, ...change }))].map(
     decisionVersion,
   );
-  expect(new Set(versions).size).toBe(11);
+  expect(new Set(versions).size).toBe(14);
   expect(decisionVersion({ ...seen })).toBe(versions[0]);
 });
 
@@ -866,6 +905,7 @@ it("shows the independent check what was called reversible, and every permission
   const row = {
     kind: "decision" as "decision" | "left-for-you",
     header: "",
+    options: [] as ReadonlyArray<InitiativeRunOption>,
     choice: "A" as string | null,
     reason: null,
     evidence: null,
@@ -889,7 +929,19 @@ it("shows the independent check what was called reversible, and every permission
       pullRequests: [],
       decisions: [
         item("easy", {}),
-        item("hard", { undoable: false }),
+        item("hard", {
+          undoable: false,
+          options: [
+            {
+              label: "A",
+              description: "",
+              change: "none",
+              verdict: "implement",
+              risks: "It\nbreaks.",
+            },
+            { label: "B (Recommended)", description: "" },
+          ],
+        }),
         item("unknown", { undoable: null }),
         item("grouped", { ...permission, header: "Skills" }),
         item("alone", permission),
@@ -901,6 +953,9 @@ it("shows the independent check what was called reversible, and every permission
     brief.slice(brief.indexOf(`- ${id}: About ${id}?`)).split("\n- ")[0]!;
   expect(lines("easy")).toContain("Saved as: can be undone");
   expect(lines("hard")).toContain("Saved as: can't be undone");
+  expect(lines("hard")).toContain(
+    'Option "A": change: none; verdict: implement; risks: It breaks.\n  Option "B": recommended',
+  );
   expect(lines("unknown")).toContain("Saved as: not said whether it can be undone");
   expect(lines("grouped")).toContain('Group: "Skills"');
   expect(lines("grouped")).toContain("Prepared: A patch");

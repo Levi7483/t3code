@@ -75,6 +75,7 @@ export type InitiativeRunReport =
   | {
       readonly report: "fundamental-problem";
       readonly question: string;
+      readonly context: string;
       readonly options: ReadonlyArray<InitiativeRunOption>;
       readonly reason: string;
       /** Those that depend on the answer. Their workers are stopped. */
@@ -1078,6 +1079,7 @@ const make = Effect.gen(function* () {
               kind: "fundamental",
               key: `fundamental:${now.activeSince}`,
               question: input.question,
+              context: input.context,
               options: input.options,
               reason: input.reason,
               taskIds: input.tasks,

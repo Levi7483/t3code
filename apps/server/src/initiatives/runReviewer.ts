@@ -1,5 +1,10 @@
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { isAnswerable, isPermission } from "@t3tools/contracts/initiativeRun";
+import {
+  isAnswerable,
+  isPermission,
+  optionName,
+  recommendedOptions,
+} from "@t3tools/contracts/initiativeRun";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
@@ -30,12 +35,28 @@ type Shown = Pick<
   | "kind"
   | "header"
   | "question"
+  | "options"
   | "choice"
   | "reason"
   | "evidence"
   | "confidence"
   | "undoable"
 >;
+
+const optionLines = (options: Shown["options"]) => {
+  const recommended = recommendedOptions(options);
+  return options.map((option) => {
+    const { label, change, verdict, rationale, risks } = option;
+    const facts = [
+      ...(recommended.includes(option) ? ["recommended"] : []),
+      ...(change == null ? [] : [`change: ${change}`]),
+      ...(verdict == null ? [] : [`verdict: ${verdict}`]),
+      ...(rationale === undefined ? [] : [`why: ${rationale}`]),
+      ...(risks === undefined ? [] : [`risks: ${risks}`]),
+    ].join("; ");
+    return `  Option "${optionName(label)}"${facts === "" ? "" : `: ${facts.replace(/\s+/g, " ")}`}`;
+  });
+};
 
 const listOf = (items: ReadonlyArray<Shown>) =>
   items
@@ -57,6 +78,7 @@ const listOf = (items: ReadonlyArray<Shown>) =>
                     : "can't be undone"
               }`,
             ]),
+        ...optionLines(item.options),
         ...(item.reason === null ? [] : [`  Reason: ${item.reason}`]),
         ...(item.evidence === null ? [] : [`  Evidence: ${item.evidence}`]),
         ...(item.confidence === null ? [] : [`  Confidence: ${item.confidence}`]),
@@ -89,9 +111,9 @@ export const reviewBrief = (
     }`,
     `The decisions that are saved:\n${listOf(decisions.filter(isAnswerable))}`,
     `The actions that agents prepared and that await the user's permission. All are saved as reversible, and nobody may have done one yet:\n${listOf(decisions.filter(isPermission))}`,
-    "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost.",
+    "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost. Check too that the listed options are real alternatives and that their risks hold.",
     "The user may skip what is saved as reversible, and can allow several actions at once. So check that each of these can really be undone at little cost, and that each action is one single step. Save the wrong label of a decision as a finding of its own, a new item without that one's id: undoable false, and in consequence what can't be undone later. Correct an action itself, so that the user can't allow it along with others: pass its id with kind decision, undoable false, consequence and confidence. If you can't tell, it can't be undone.",
-    "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason, how sure you are and whether it can be undone, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
+    "Save each finding with initiative_run_record: the decision as a question, its context, what was chosen, your reason, how sure you are and whether it can be undone, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
     ...(run.supervised
       ? ["What the user decided themselves during the run isn't missing from the list."]
       : []),

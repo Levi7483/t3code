@@ -14,7 +14,10 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
+import {
+  InitiativeRunDecisionId,
+  type InitiativeRunOption,
+} from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
@@ -108,6 +111,11 @@ import {
 import { answersText } from "../../apps/server/src/initiatives/InitiativeInterviewService.ts";
 import { sentBackMessage } from "../../apps/server/src/initiatives/InitiativeSentBackNotifier.ts";
 import { NEEDS_APPROVAL_MESSAGE } from "../../apps/server/src/initiatives/coordinatorStartGate.ts";
+import {
+  choiceProblems,
+  missingFields,
+  optionProblems,
+} from "../../apps/server/src/initiatives/runInterview.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import {
@@ -2987,6 +2995,24 @@ const startsNewWork = (name: string, input: Readonly<Record<string, unknown>>) =
   (name === "t3_thread_transfer" && input.action === "fork") ||
   (name === "schedule_task" && input.bindToCurrentThread === false);
 
+/** As in T3, a decision has to stand on its own. An update by id may leave out the rest. */
+const runRecordRefusal = (input: Readonly<Record<string, unknown>>) => {
+  const decoded = t3InputDecoders.get("initiative_run_record")?.(input);
+  if (decoded !== undefined && Option.isNone(decoded)) return "These arguments don't fit the tool.";
+  const kind =
+    input.kind === "permission" || input.kind === "left-for-you" ? input.kind : "decision";
+  const missing = input.id === undefined ? missingFields(kind, input) : [];
+  const options = Array.isArray(input.options)
+    ? (input.options as ReadonlyArray<InitiativeRunOption>)
+    : [];
+  const choice = typeof input.choice === "string" ? input.choice : null;
+  return [
+    ...(missing.length === 0 ? [] : [`Missing: ${missing.join(", ")}.`]),
+    ...(options.length === 0 ? [] : optionProblems(options)),
+    ...(options.length === 0 || kind !== "decision" ? [] : choiceProblems(options, choice)),
+  ].join(" ");
+};
+
 /**
  * Refusals the real tools give for this world, so the tools arm meets the same walls as the CLI.
  * Messages are PullRequestService's and GitManager's.
@@ -3007,6 +3033,10 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
       );
     if (empty !== undefined)
       return `"${valueText(empty.title ?? empty.id)}" needs a description: it is the worker's whole brief.`;
+  }
+  if (name === "initiative_run_record" && input.none !== true) {
+    const refused = runRecordRefusal(input);
+    if (refused !== "") return refused;
   }
   const nativeParent =
     name === "t3_thread_send" || name === "t3_thread_send_attachments"

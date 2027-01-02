@@ -35,7 +35,7 @@ import {
   withoutGit,
 } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
-import { refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
+import { judged, refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
@@ -524,7 +524,13 @@ it.effect("a supervised run starts work at once, and stays on while a question i
         reason: "wrong-status",
         message: expect.stringContaining("still waits for the user"),
       });
-      const problem = { question: "Which?", options: [], reason: "Unclear", tasks: [] };
+      const problem = {
+        question: "Which?",
+        context: "Shops and schools need different pages.",
+        options: [],
+        reason: "Unclear",
+        tasks: [],
+      };
       expect(
         yield* refusal(
           server.report(run.initiativeId, { report: "fundamental-problem", ...problem }),
@@ -1135,6 +1141,7 @@ it.effect("a fundamental question ends the run and stops only the workers it nam
       const problem = {
         report: "fundamental-problem",
         question: "Which customers?",
+        context: "Shops and schools need different pages.",
         options: [],
         reason: "The work differs.",
         tasks: [taskId("Named")],
@@ -1174,7 +1181,12 @@ it.effect("a fundamental question ends the run and stops only the workers it nam
       expect(yield* stops).toEqual([named]);
       expect(other).not.toBe(named);
       expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([
-        { kind: "fundamental", question: "Which customers?", taskIds: ["Named"] },
+        {
+          kind: "fundamental",
+          question: "Which customers?",
+          evidence: "What this is about: Shops and schools need different pages.",
+          taskIds: ["Named"],
+        },
       ]);
     }),
   ),
@@ -1190,6 +1202,7 @@ it.effect("a worker that the user starts after a fundamental question isn't stop
       yield* server.report(run.initiativeId, {
         report: "fundamental-problem",
         question: "Which customers?",
+        context: "Shops and schools need different pages.",
         options: [],
         reason: "The work differs.",
         tasks: [taskId("Named")],
@@ -1656,6 +1669,19 @@ it.effect("the coordinator's tool says what is missing, and passes on what T3 an
       const problem = { report: "fundamental-problem", question: "Which customers?" };
       expect(yield* call(run.initiativeId, { report: "rework-reviewed" })).toMatchObject(invalid);
       expect(yield* call(run.initiativeId, problem)).toMatchObject(invalid);
+      const asked = { ...problem, reason: "The work differs.", tasks: [] };
+      for (const [input, message] of [
+        [asked, /question, context, reason and tasks/],
+        [
+          { ...asked, context: "Two markets.", options: [judged("Shops")] },
+          /2-4 options.*exactly one/,
+        ],
+      ] as const) {
+        expect(yield* call(run.initiativeId, input)).toMatchObject({
+          ...invalid,
+          message: expect.stringMatching(message),
+        });
+      }
       expect(yield* call(run.initiativeId, { report: "no-questions" })).toEqual({
         note: expect.stringContaining("goes on without the user"),
       });

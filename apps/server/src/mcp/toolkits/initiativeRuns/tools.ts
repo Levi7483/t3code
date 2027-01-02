@@ -2,6 +2,8 @@ import {
   InitiativeRunConfidence,
   InitiativeRunDecisionId,
   InitiativeRunOption,
+  InitiativeRunOptionChange,
+  InitiativeRunOptionVerdict,
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -18,6 +20,26 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 const described = <S extends Schema.Top>(schema: S, description: string) =>
   Schema.optionalKey(schema.annotate({ description }));
 
+/** Stricter than what is saved, since older rows and caught questions have no details. */
+const JudgedOption = Schema.Struct({
+  label: InitiativeRunOption.fields.label,
+  description: InitiativeRunOption.fields.description,
+  recommended: described(Schema.Boolean, "true for the one you advise, also if you built another."),
+  change: InitiativeRunOptionChange.annotate({
+    description: "How much would change compared with what is built now. none for your choice.",
+  }),
+  verdict: InitiativeRunOptionVerdict,
+  rationale: Schema.String.annotate({ description: "One sentence: why this verdict." }),
+  pros: Schema.String,
+  cons: Schema.String,
+  risks: Schema.String.annotate({
+    description: "What could go wrong, and whether it can be undone.",
+  }),
+  assumptions: Schema.String.annotate({ description: "What has to be true for the verdict." }),
+});
+const CONTEXT =
+  "For someone who hasn't followed the work: what this is about and why it came up. Explain names they may not know.";
+
 const RunRecordTool = Tool.make("initiative_run_record", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -27,19 +49,24 @@ const RunRecordTool = Tool.make("initiative_run_record", {
     InitiativeRunStore.InitiativeRunStore,
   ],
   description:
-    "Save a decision you made for the user during this initiative's autonomous run, for the interview at its end. A new decision needs question, choice, reason, confidence and undoable, and a one-way door also consequence. Saving the same question again updates it. Leave out what should stay.",
+    "Save a decision you made for the user during this initiative's autonomous run, for the interview at its end. The user has only this text to decide by. A new decision needs question, context, choice, reason, confidence and undoable, and a one-way door also consequence. Saving the same question again updates it. Leave out what should stay.",
   parameters: Schema.Struct({
     id: described(InitiativeRunDecisionId, "A saved decision to change."),
     kind: described(
       Schema.Literals(["decision", "permission", "left-for-you"]),
-      "permission is one step that can be undone, which you prepared but aren't allowed to do: the step as question, what is prepared and where as choice, reason, and undoable true. left-for-you is something only the user can do; it needs only question. Defaults to decision.",
+      "permission is one step that can be undone, which you prepared but aren't allowed to do: the step as question, context, what is prepared and where as choice, reason, and undoable true. left-for-you is something only the user can do; it needs only question. Defaults to decision.",
     ),
     question: described(Schema.String, "What had to be decided, at most 1,000 characters."),
-    options: described(Schema.Array(InitiativeRunOption), "What you chose from, at most 10."),
-    choice: Schema.optionalKey(Schema.String),
+    context: described(Schema.String, CONTEXT),
+    options: described(
+      Schema.Array(JudgedOption),
+      "2-4 real alternatives with your choice among them, each text at most 400 characters. Leave out only when there is no real alternative, and say why in context.",
+    ),
+    choice: described(Schema.String, "With options: the label of one of them, word for word."),
     reason: Schema.optionalKey(Schema.String),
     confidence: Schema.optionalKey(InitiativeRunConfidence),
     evidence: described(Schema.String, "What you checked that supports the confidence."),
+    gaps: described(Schema.String, "What you don't know or didn't check."),
     undoable: described(
       Schema.Boolean,
       "true for a two-way door: reversible later at little cost. false if you can't tell.",
@@ -92,9 +119,10 @@ const RunReportTool = Tool.make("initiative_run_report", {
       "rework-reviewed: the decision whose answer changed.",
     ),
     question: described(Schema.String, "fundamental-problem: what the user has to answer."),
+    context: described(Schema.String, `fundamental-problem: ${CONTEXT}`),
     options: described(
-      Schema.Array(InitiativeRunOption),
-      "fundamental-problem: the ways to go on.",
+      Schema.Array(JudgedOption),
+      "fundamental-problem: 2-4 real ways to go on. Leave out if there are none to name.",
     ),
     reason: described(Schema.String, "fundamental-problem: why the run can't go on without it."),
     tasks: described(

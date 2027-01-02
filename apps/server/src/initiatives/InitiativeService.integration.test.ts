@@ -10874,6 +10874,16 @@ it.effect(
           yield* plainText.sweep;
           yield* questions.sweep;
           const answered = yield* t3.turnOf(importing.turn.threadId, 2);
+          yield* runs.record({
+            threadId: answered.turn.threadId,
+            source: "agent",
+            question: `${FORMAT_QUESTION.question}\n\n${FORMAT_QUESTION.context}`,
+            context: "Users have files in both formats.",
+            choice: FORMAT_QUESTION.options[0]!.label,
+            reason: "Nobody loses a file.",
+            confidence: "low",
+            undoable: true,
+          });
           yield* run.finish(answered);
           yield* t3.finish(yield* coordinator);
 
@@ -10888,6 +10898,7 @@ it.effect(
             source: "agent",
             kind: "decision",
             question: "Which encoding?",
+            context: "Exported files need an encoding.",
             choice: "UTF-16",
             reason: "The old files have it.",
             confidence: "low",
@@ -10946,6 +10957,7 @@ it.effect(
             source: "agent",
             kind: "decision",
             question: "Which name for the option?",
+            context: "Users now pick the encoding.",
             choice: "encoding",
             reason: "It says what it is.",
             confidence: "high",
