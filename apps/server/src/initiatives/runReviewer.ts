@@ -199,8 +199,9 @@ export const makeRunReviewer = Effect.gen(function* () {
     if (shell === null) {
       // Starting one again that was deleted would change nothing, and the interview would wait on.
       const [deleted] = yield* sql`
-        SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${reviewThreadId}
-      `;
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${reviewThreadId} AND deleted_at IS NOT NULL
+      `.pipe(NodeSqliteClient.readOnly);
       if (deleted !== undefined) return yield* failed();
       const commandId = commandOf(run.reviewCovers ?? covers, reviewTries);
       const start = starts.get(commandId);
