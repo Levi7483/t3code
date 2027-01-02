@@ -35,6 +35,7 @@ import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as InitiativeStackBase from "../initiatives/InitiativeStackBase.ts";
 import * as RunReworkGate from "../initiatives/RunReworkGate.ts";
+import * as WorkerSetupRetry from "../initiatives/WorkerSetupRetry.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as RunMessages from "../initiatives/runMessages.ts";
@@ -425,6 +426,18 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
+const layerWorkerSetupRetryProvided = WorkerSetupRetry.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeTaskServiceProvided,
+      layerRunReworkGateProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerCommandReceiptStoreProvided,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
 const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -620,6 +633,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeLinearSuggestionPosterProvided,
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
+  layerWorkerSetupRetryProvided,
   layerInitiativeRunStoreProvided,
   layerInitiativeRunFeedProvided,
   layerInitiativeSentBackNotifierProvided,

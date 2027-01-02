@@ -133,6 +133,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import { withVisibleDel } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import { pinnedBase } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -3976,7 +3977,12 @@ const make = Effect.gen(function* () {
             ));
         workspaceStrategy = {
           type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
+          // A coordinator may retry this setup later, which must not take what its branch got since.
+          baseRef: !branchAtBase
+            ? base.commitSha
+            : coordinates
+              ? pinnedBase(`refs/heads/${branch}`, base.commitSha)
+              : branch,
           startFromOrigin: false,
           // Past its cap the launch's default selection takes no nested repository. A parent in a
           // worktree keeps the launch default: its saved selection may name untracked folders.

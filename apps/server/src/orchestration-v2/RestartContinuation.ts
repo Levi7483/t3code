@@ -49,6 +49,24 @@ export function restartContinuationBlocked(
   return restartContinuationBlockReason(...args) !== undefined;
 }
 
+type SetupCut = "halted" | "stopping" | "restart";
+
+/** What a run keeps of a setup that a restart cut off, and of what was ending it already. */
+export const cutSetupMessage = (cut: SetupCut, trigger: "startup" | "shutdown") => {
+  const how = trigger === "startup" ? "restarted" : "shut down";
+  return {
+    halted: `The initiative was paused or archived when the server ${how} during worktree setup.`,
+    stopping: `The setup was being stopped when the server ${how}.`,
+    restart: `The server ${how} during worktree setup.`,
+  }[cut];
+};
+
+/** What cut a setup off, by the message its run kept. Undefined when it says something else. */
+export const setupCutBy = (message: string): SetupCut | undefined =>
+  (["halted", "stopping", "restart"] as const).find((cut) =>
+    (["startup", "shutdown"] as const).some((trigger) => message === cutSetupMessage(cut, trigger)),
+  );
+
 /** A Stop from the user, or from the parent that delegated the task, that a restart cut short. */
 export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRequested")(
   function* <E>(

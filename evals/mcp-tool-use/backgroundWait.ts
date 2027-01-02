@@ -117,7 +117,12 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
       Layer.provide(Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({})),
       Layer.provide(threads),
       Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-      Layer.provide(Layer.mock(InitiativeStore.InitiativeStore)({ planApproval: false })),
+      Layer.provide(
+        Layer.mock(InitiativeStore.InitiativeStore)({
+          planApproval: false,
+          wasBeingArchived: () => false,
+        }),
+      ),
       Layer.provide(
         Layer.merge(
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),

@@ -459,6 +459,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Propose", "Proposing", "Proposed", "initiative tasks"],
     "thread-update",
   ),
+  initiative_worker_retry_setup: tool(
+    ["Retry", "Retrying", "Retried", "a worker's setup"],
+    "thread-update",
+  ),
   initiative_run_record: tool(["Save", "Saving", "Saved", "a decision"], "thread-update"),
   initiative_run_report: tool(
     ["Report on", "Reporting on", "Reported on", "the autonomous run"],

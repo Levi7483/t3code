@@ -39,6 +39,7 @@ import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
+  cutSetupMessage,
   restartStopRequested,
   unfinishedWorkerSetup,
 } from "./RestartContinuation.ts";
@@ -152,6 +153,9 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
     );
   });
 }
+
+const isWorktreeSetup = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+  run.status === "preparing" && run.workspacePreparation?.type === "worktree";
 
 /** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
 function preparesExistingWorkspace(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
@@ -549,7 +553,7 @@ export const make = Effect.gen(function* () {
           : undefined;
       // In a halted initiative these end with the other cut runs, as the stop would have ended them.
       const membership =
-        unstartedRuns.length === 0 && workerSetup === undefined
+        unstartedRuns.length === 0 && workerSetup === undefined && !runs.some(isWorktreeSetup)
           ? null
           : yield* initiatives.membershipOf(projection.thread.id).pipe(
               Effect.mapError(
@@ -1054,12 +1058,25 @@ export const make = Effect.gen(function* () {
       for (const run of runs) {
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
+        // A worker's stays retryable also in its worktree, for the coordinator.
         const status =
-          run.status === "preparing" &&
-          run.workspacePreparation?.type === "worktree" &&
-          projection.thread.worktreePath === null
+          isWorktreeSetup(run) &&
+          (projection.thread.worktreePath === null || membership?.role === "worker")
             ? "interrupted"
             : "cancelled";
+        // Only the coordinator of a worker acts on what was ending its setup.
+        const setupCut =
+          status !== "interrupted" || membership?.role !== "worker"
+            ? "restart"
+            : membership.halt !== null || initiatives.wasBeingArchived(membership.initiativeId)
+              ? "halted"
+              : (yield* restartStopRequested(
+                    projections.getThreadRecords,
+                    projection.thread,
+                    run,
+                  ).pipe(Effect.mapError(readError)))
+                ? "stopping"
+                : "restart";
         const continuesNote = run.status === "running" && (yield* continuesRestartNote(run));
         const restartNoteRead =
           continuesNote && (yield* agentActedInRun(run, projection.turnItems ?? []));
@@ -1226,7 +1243,7 @@ export const make = Effect.gen(function* () {
                   type: "run_interrupt_result" as const,
                   status,
                   title: "Interrupted",
-                  message: `The server ${trigger === "startup" ? "restarted" : "shut down"} during worktree setup.`,
+                  message: cutSetupMessage(setupCut, trigger),
                 }
               : {
                   id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "server-recovery" }),
@@ -1736,7 +1753,13 @@ export const make = Effect.gen(function* () {
   );
 
   const recover = Effect.gen(function* () {
-    return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
+    const summary = yield* reconcile("startup");
+    yield* initiatives.finishUndoingArchives.pipe(
+      Effect.mapError(
+        (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+      ),
+    );
+    return summary satisfies ProviderRuntimeRecoverySummary;
   });
 
   return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
